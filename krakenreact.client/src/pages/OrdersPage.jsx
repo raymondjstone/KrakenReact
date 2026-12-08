@@ -247,7 +247,7 @@ function OrderLadderDialog({ symbols, onClose }) {
         </div>
         {startPrice && endPrice && count >= 2 && (
           <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 14 }}>
-            {count} orders of {totalQty ? (parseFloat(totalQty) / count).toFixed(6) : '?'} each, from {parseFloat(startPrice).toFixed(2)} to {parseFloat(endPrice).toFixed(2)} (step {((parseFloat(endPrice) - parseFloat(startPrice)) / (count - 1)).toFixed(2)})
+            {count} orders of {totalQty ? (parseFloat(totalQty) / count).toFixed(6) : '?'} each, from {formatPrice(parseFloat(startPrice))} to {formatPrice(parseFloat(endPrice))} (step {formatPrice((parseFloat(endPrice) - parseFloat(startPrice)) / (count - 1))})
           </div>
         )}
         {status && <div style={{ fontSize: 13, marginBottom: 10, color: status.includes('Error') || status.includes('required') ? 'var(--red)' : 'var(--green)' }}>{status}</div>}

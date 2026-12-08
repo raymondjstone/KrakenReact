@@ -107,7 +107,16 @@ public class ScheduledOrderJob
                 // process dies) the row is no longer "Pending", so the next tick cannot place the same order again.
                 order.Status = "Placing";
                 order.ExecutedAt = DateTime.UtcNow; // placing timestamp for the stale check; cleared unless it really executes
-                await db.SaveChangesAsync(ct);
+                try { await db.SaveChangesAsync(ct); }
+                catch (Exception ex)
+                {
+                    // Nothing has been sent yet, so this is not "Unconfirmed": leave it Pending for the next tick to try again
+                    _sqlDiag.CaptureIfTimeout("ScheduledOrderJob.SavePlacing", ex);
+                    _logger.LogError(ex, "[ScheduledOrders] Could not record order {Id} as Placing — not sending it this tick", order.Id);
+                    order.Status = "Pending";
+                    order.ExecutedAt = null;
+                    continue;
+                }
 
                 var clientId = KrakenReact.Server.Utils.ClientOrderId.GenerateTimestampWithPrefix($"sched-{order.Id}-");
                 var result = await _kraken.PlaceOrderWithRecoveryAsync(

@@ -241,11 +241,35 @@ public class TradesControllerTests : IDisposable
         Assert.Single(list);
 
         var first = list[0];
-        Assert.Equal("XBT", (string)first.GetType().GetProperty("asset")!.GetValue(first)!);
+        Assert.Equal("BTC", (string)first.GetType().GetProperty("asset")!.GetValue(first)!); // XBT normalized, like XXBTZUSD trades
         Assert.Equal(3, (int)first.GetType().GetProperty("tradeCount")!.GetValue(first)!);
         // bought 2, sold 0.5 → net 1.5
         Assert.Equal(1.5m, (decimal)first.GetType().GetProperty("netQty")!.GetValue(first)!);
         Assert.Equal(250m, (decimal)first.GetType().GetProperty("totalFees")!.GetValue(first)!);
+        // Average cost 55,000; 0.5 sold for 32,500 against a cost of 27,500. Was always 0 (Kraken's margin-only field).
+        Assert.Equal(5000m, (decimal?)first.GetType().GetProperty("realisedPl")!.GetValue(first));
+    }
+
+    [Fact]
+    public async Task GetSummary_ConvertsOtherQuoteCurrenciesToUsd()
+    {
+        var t = DateTime.UtcNow;
+        // No GBP/USD price in this state, so the documented 1.27 fallback applies
+        await SeedTrade("b1", "SOL/GBP", OrderSide.Buy, 100m, 1m, t.AddHours(-1), quoteQty: 100m);
+
+        var ok = Assert.IsType<OkObjectResult>(await NewCtrl().GetSummary());
+        var row = ((System.Collections.IEnumerable)ok.Value!).Cast<object>().Single();
+        Assert.Equal(127m, (decimal)row.GetType().GetProperty("totalCost")!.GetValue(row)!);
+    }
+
+    [Fact]
+    public async Task GetSummary_SellingCoinsNeverBought_DoesNotCountTheProceedsAsProfit()
+    {
+        await SeedTrade("s1", "SOL/USD", OrderSide.Sell, 100m, 1m, DateTime.UtcNow, quoteQty: 100m); // e.g. staked or deposited coins
+
+        var ok = Assert.IsType<OkObjectResult>(await NewCtrl().GetSummary());
+        var row = ((System.Collections.IEnumerable)ok.Value!).Cast<object>().Single();
+        Assert.Equal(0m, (decimal?)row.GetType().GetProperty("realisedPl")!.GetValue(row));
     }
 }
 

@@ -156,36 +156,49 @@ public class OrdersController : ControllerBase
         _state.RecalculateBalanceCoveredAmounts();
 
         // If bracket params provided, persist bracket for each placed order
+        // The order is already on Kraken, so a failure saving its bracket must not become an error response — the user would
+        // take it as "not placed" and place the order a second time. It is reported as a warning alongside the order ids.
+        string? warning = null;
         if (req.BracketStopPct.HasValue || req.BracketTakeProfitPct.HasValue)
         {
-            await using var db = await _dbFactory.CreateDbContextAsync();
-            foreach (var orderId in result.Data.OrderIds)
+            try
             {
-                var (stopPrice, tpPrice) = BracketPrices(req.Side, req.Price, req.BracketStopPct, req.BracketTakeProfitPct);
-
-                if (stopPrice > 0 || tpPrice > 0)
+                await using var db = await _dbFactory.CreateDbContextAsync();
+                foreach (var orderId in result.Data.OrderIds)
                 {
-                    db.BracketOrders.Add(new BracketOrder
+                    var (stopPrice, tpPrice) = BracketPrices(req.Side, req.Price, req.BracketStopPct, req.BracketTakeProfitPct);
+
+                    if (stopPrice > 0 || tpPrice > 0)
                     {
-                        KrakenOrderId = orderId,
-                        Symbol = req.Symbol,
-                        Side = req.Side,
-                        Quantity = req.Quantity,
-                        EntryPrice = req.Price,
-                        StopPrice = stopPrice,
-                        TakeProfitPrice = tpPrice,
-                        Note = req.BracketNote ?? "",
-                        CreatedAt = DateTime.UtcNow,
-                    });
+                        db.BracketOrders.Add(new BracketOrder
+                        {
+                            KrakenOrderId = orderId,
+                            Symbol = req.Symbol,
+                            Side = req.Side,
+                            Quantity = req.Quantity,
+                            EntryPrice = req.Price,
+                            StopPrice = stopPrice,
+                            TakeProfitPrice = tpPrice,
+                            Note = req.BracketNote ?? "",
+                            CreatedAt = DateTime.UtcNow,
+                        });
+                    }
                 }
+                await db.SaveChangesAsync();
             }
-            await db.SaveChangesAsync();
+            catch (Exception ex)
+            {
+                Serilog.Log.Error(ex, "Order(s) {Ids} placed but the bracket could not be saved", string.Join(",", result.Data.OrderIds));
+                warning = "The order was placed, but its stop-loss/take-profit bracket could not be saved — the order is NOT protected. Add the protection by hand.";
+            }
         }
 
         // Broadcast updates to all clients
         BroadcastInBackground();
 
-        return Ok(new { orderIds = result.Data.OrderIds });
+        return warning == null
+            ? Ok(new { orderIds = result.Data.OrderIds })
+            : Ok(new { orderIds = result.Data.OrderIds, warning });
     }
 
     [HttpPut("{id}")]

@@ -367,6 +367,9 @@ public class KrakenWebSocketV2Service : BackgroundService
                             if (!string.IsNullOrEmpty(exec.OrderStatus)) existing.Status = exec.OrderStatus;
                             if (exec.LimitPrice != 0) existing.Price = exec.LimitPrice;
                             if (exec.OrderQty != 0) existing.Quantity = exec.OrderQty;
+                            // Without this the cache never knew an order had part-filled, so everything that works out what an
+                            // open order still holds (balance coverage, protective sells) counted filled coins as still committed
+                            if (exec.CumQty > existing.QuantityFilled) existing.QuantityFilled = exec.CumQty;
                             // An execution's timestamp is when THAT event happened, not when the order was created.
                             // Overwriting CreateTime on every update made orders look brand new after each fill, which
                             // broke the age checks in smart reprice and auto-cancel. Only fill it in if it's missing.
@@ -384,6 +387,7 @@ public class KrakenWebSocketV2Service : BackgroundService
                                 Status = exec.OrderStatus ?? "Open",
                                 Price = exec.LimitPrice,
                                 Quantity = exec.OrderQty,
+                                QuantityFilled = exec.CumQty,
                                 CreateTime = exec.Timestamp
                             };
                             _state.RecalculateOrderFields(newOrder);
@@ -424,6 +428,16 @@ public class KrakenWebSocketV2Service : BackgroundService
                                         try
                                         {
                                             await Task.Delay(2000); // Brief delay to let Kraken settle
+                                            // A MicroTrade or bracket buy places its own exit: a second, auto-sell order for the same
+                                            // coins would leave one of the two rejected for insufficient funds
+                                            await using (var mdb = await _dbFactory.CreateDbContextAsync())
+                                            {
+                                                if ((await ManagedOrders.LoadIdsAsync(mdb, CancellationToken.None)).Contains(exec.OrderId!))
+                                                {
+                                                    _logger.LogInformation("[WS V2] No auto-sell for {OrderId} — its MicroTrade position or bracket places its own exit", exec.OrderId);
+                                                    return;
+                                                }
+                                            }
                                             if (_state.DryRunJobs)
                                             {
                                                 _logger.LogInformation("[WS V2] DRY RUN — would auto-sell: {Symbol} {Qty} @ {Price} (+{Pct}% from {BuyPrice})",
@@ -632,6 +646,9 @@ public class ExecutionWsData
     public string? Symbol { get; set; }
     public decimal Order_qty { get; set; }
     public decimal OrderQty => Order_qty;
+    /// <summary>Cumulative quantity filled so far (v2 "cum_qty"); 0 when the update doesn't carry it.</summary>
+    public decimal Cum_qty { get; set; }
+    public decimal CumQty => Cum_qty;
     public string? Side { get; set; }
     public string? Order_type { get; set; }
     public string? OrderType => Order_type;

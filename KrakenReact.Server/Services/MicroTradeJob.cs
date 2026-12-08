@@ -754,20 +754,36 @@ public class MicroTradeJob
                 var cancelled = await _kraken.CancelOrderAsync(order.SellOrderId);
                 if (cancelled)
                 {
+                    // The profit-target sell may have part-filled before it was cancelled; only what is still
+                    // held can be re-sold (re-selling the full quantity is rejected for insufficient funds on
+                    // every retry). If it filled completely in the meantime, the position is simply sold.
+                    var cancelledInfo = await _kraken.GetOrderInfoAsync(order.SellOrderId);
+                    var alreadySold = cancelledInfo?.QuantityFilled ?? 0m;
+                    if (alreadySold > 0 && alreadySold >= order.Quantity)
+                    {
+                        order.Status = "Sold";
+                        order.SoldAt = DateTime.UtcNow;
+                        order.Note = "Profit-target sell filled before the stop-loss could reprice it";
+                        await NotifySafe($"Micro Trade Sold — {order.Symbol}",
+                            $"Sell filled @ {order.SellPrice:F4} (bought @ {order.BuyPrice:F4})");
+                        return;
+                    }
+                    var remainingQty = order.Quantity - alreadySold;
+
                     var newSellPrice = Math.Round(currentPrice * 1.001m, GetPriceDecimals(order.Symbol));
                     // Not post-only: a stop-loss must get out even if the market has already moved through the price
-                    var (outcome, soldQty) = await PlaceSellWithRetryAsync(db, order, order.Quantity, newSellPrice, postOnly: false);
+                    var (outcome, soldQty) = await PlaceSellWithRetryAsync(db, order, remainingQty, newSellPrice, postOnly: false);
                     order.StopLossTriggered = true;
 
                     if (outcome.Success)
                     {
                         var oldSellPrice = order.SellPrice;
-                        var oldQty = order.Quantity;
                         order.Quantity = soldQty;
                         order.SellOrderId = outcome.OrderId;
                         order.SellPrice = newSellPrice;
                         order.Note = $"Stop-loss: price fell to {currentPrice:F4} (<= {stopPrice:F4}) — repriced sell {oldSellPrice:F4} -> {newSellPrice:F4}"
-                            + (soldQty != oldQty ? $" (qty reduced {oldQty} -> {soldQty} after rejection)" : "");
+                            + (alreadySold > 0 ? $" ({alreadySold} had already sold at the target)" : "")
+                            + (soldQty != remainingQty ? $" (qty reduced {remainingQty} -> {soldQty} after rejection)" : "");
                         _logger.LogInformation("[MicroTrade] Stop-loss repriced sell for order {Id}: {Note}", order.Id, order.Note);
                         await NotifySafe($"Micro Trade Stop-Loss — {order.Symbol}", order.Note);
                     }
@@ -826,7 +842,9 @@ public class MicroTradeJob
         {
             // Cancelled/expired without filling (e.g. cancelled by hand on Kraken) — the coins are still held
             order.Status = "Cancelled";
-            order.Note = $"Sell {info.Status} on Kraken without filling ({info.QuantityFilled} of {info.Quantity}) — position still held";
+            order.Note = info.QuantityFilled > 0
+                ? $"Sell {info.Status} on Kraken part-filled ({info.QuantityFilled} of {info.Quantity}) — the rest of the position is still held"
+                : $"Sell {info.Status} on Kraken without filling (0 of {info.Quantity}) — position still held";
             _logger.LogWarning("[MicroTrade] Sell for order {Id} ended {Status} unfilled", order.Id, info.Status);
             await NotifySafe($"Micro Trade Sell Cancelled — {order.Symbol}", order.Note);
         }

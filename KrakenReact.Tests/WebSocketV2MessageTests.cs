@@ -34,6 +34,16 @@ public class WebSocketV2MessageTests
     }
 
     [Fact]
+    public void ExecutionWsData_ReadsTheCumulativeFilledQuantity()
+    {
+        var json = """{ "order_id": "ABC123", "order_status": "partially_filled", "cum_qty": 0.04, "order_qty": 0.1 }""";
+
+        var data = JsonSerializer.Deserialize<ExecutionWsData>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.Equal(0.04m, data!.CumQty);
+    }
+
+    [Fact]
     public void ExecutionWsMessage_DeserializesFullMessage()
     {
         var json = """

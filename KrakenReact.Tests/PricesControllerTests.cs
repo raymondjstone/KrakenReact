@@ -106,6 +106,23 @@ public class PricesControllerTests
     }
 
     [Fact]
+    public void GetAll_AverageBuyPrice_IsWeightedByTheQuantityBought()
+    {
+        var (controller, state) = CreateController();
+        var priceItem = new PriceDataItem { Symbol = "SOL/USD", KrakenNewPricesLoadedEver = true };
+        priceItem.AddKline(new DerivedKline { Asset = "SOL/USD", Close = 100m, OpenTime = DateTime.UtcNow });
+        state.Prices.TryAdd("SOL/USD", priceItem);
+        state.Orders.TryAdd("o1", new OrderDto { Id = "o1", Symbol = "SOLUSD", Side = "Buy", Status = "Closed", AveragePrice = 80m, QuantityFilled = 9m });
+        state.Orders.TryAdd("o2", new OrderDto { Id = "o2", Symbol = "SOLUSD", Side = "Buy", Status = "Closed", AveragePrice = 180m, QuantityFilled = 1m });
+        state.Orders.TryAdd("o3", new OrderDto { Id = "o3", Symbol = "SOLUSD", Side = "Buy", Status = "Closed", AveragePrice = 0m, QuantityFilled = 5m }); // no price recorded
+
+        var ok = Assert.IsType<OkObjectResult>(controller.GetAll().Result);
+        var prices = Assert.IsType<List<PriceDto>>(ok.Value);
+
+        Assert.Equal(90m, prices[0].AverageBuyPrice); // (80*9 + 180*1) / 10 — the plain mean was 86.67 (with the 0) or 130
+    }
+
+    [Fact]
     public void GetAll_DetectsPriceLowerThanBuy()
     {
         var (controller, state) = CreateController();

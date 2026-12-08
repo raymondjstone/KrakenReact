@@ -123,10 +123,15 @@ public class PricesController : ControllerBase
                 pairOfSymbol[symbol] = key = _state.NormalizeOrderSymbolBase(symbol) + _state.NormalizeOrderSymbolQuote(symbol);
             return key;
         }
+        // Weighted by the quantity each buy filled: a plain mean of order prices let a tiny buy count as much as a large one,
+        // and orders with no average price (0) dragged it down
         var avgBuyPriceByPair = _state.Orders.Values
-            .Where(o => o.Status == "Closed" && o.Side == "Buy")
-            .GroupBy(o => PairKey(o.Symbol))
-            .ToDictionary(g => g.Key, g => Math.Round(g.Sum(o => o.AveragePrice) / g.Count(), 9));
+            .Where(o => o.Status == "Closed" && o.Side == "Buy" && o.AveragePrice > 0)
+            .Select(o => (Pair: PairKey(o.Symbol), o.AveragePrice, Weight: o.QuantityFilled > 0 ? o.QuantityFilled : o.Quantity))
+            .GroupBy(o => o.Pair)
+            .ToDictionary(g => g.Key, g => g.Sum(o => o.Weight) > 0
+                ? Math.Round(g.Sum(o => o.AveragePrice * o.Weight) / g.Sum(o => o.Weight), 9)
+                : Math.Round(g.Average(o => o.AveragePrice), 9));
 
         var prices = _state.GetPriceSnapshot().Select(p =>
         {

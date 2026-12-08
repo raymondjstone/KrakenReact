@@ -110,7 +110,10 @@ export default function TradesPage() {
                   <td style={{ padding: '3px 8px', textAlign: 'right' }}>${Number(s.totalProceeds).toFixed(2)}</td>
                   <td style={{ padding: '3px 8px', textAlign: 'right' }}>${Number(s.totalFees).toFixed(4)}</td>
                   <td style={{ padding: '3px 8px', textAlign: 'right' }}>${Number(s.avgCostPerUnit).toFixed(4)}</td>
-                  <td style={{ padding: '3px 8px', textAlign: 'right', color: s.realisedPl >= 0 ? 'var(--green)' : 'var(--red)' }}>${Number(s.realisedPl).toFixed(2)}</td>
+                  <td style={{ padding: '3px 8px', textAlign: 'right', color: s.realisedPl == null ? 'var(--text-muted)' : s.realisedPl >= 0 ? 'var(--green)' : 'var(--red)' }}
+                    title={s.realisedPl == null ? 'Unknown: some trades were in a currency with no USD price' : 'Sell proceeds less the average cost of the coins sold, in USD'}>
+                    {s.realisedPl == null ? '—' : `$${Number(s.realisedPl).toFixed(2)}`}
+                  </td>
                   <td style={{ padding: '3px 8px', textAlign: 'right', color: 'var(--text-muted)' }}>{new Date(s.lastTrade).toLocaleDateString()}</td>
                 </tr>
               ))}

@@ -409,6 +409,42 @@ public class MicroTradeJobTests : OrderJobTestBase
     }
 
     [Fact]
+    public async Task StopLoss_AfterAPartFilledTargetSell_ReSellsOnlyWhatIsStillHeld()
+    {
+        var r = Rule(); r.StopLossEnabled = true; r.StopLossPct = 95m; r.Active = false;
+        var rule = await Seed(r);
+        await SeedOrder("Selling", o => { o.BuyPrice = 100m; o.SellOrderId = "S1"; o.SellPrice = 110m; o.Quantity = 2m; }, rule);
+        State.Orders["S1"] = new OrderDto { Id = "S1", Status = "Open" };
+        SetMarket(price: 94m, change24h: -6m);
+        Gateway.Setup(g => g.CancelOrderAsync("S1")).ReturnsAsync(true);
+        KrakenOrder("S1", OrderStatus.Canceled, filled: 0.5m, qty: 2m);
+        SellPlacementReturns(new Placement(true, "S2", null));
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Gateway.Verify(g => g.PlaceOrderWithUserRefAsync(Pair, OrderSide.Sell, OrderType.Limit, 1.5m, 94.1m,
+            It.IsAny<uint>(), It.IsAny<string?>(), false), Times.Once);
+        Assert.Equal(1.5m, Assert.Single(await Orders()).Quantity);
+    }
+
+    [Fact]
+    public async Task StopLoss_TargetSellFullyFilledBeforeTheCancel_IsSold_NotReSold()
+    {
+        var r = Rule(); r.StopLossEnabled = true; r.StopLossPct = 95m; r.Active = false;
+        var rule = await Seed(r);
+        await SeedOrder("Selling", o => { o.BuyPrice = 100m; o.SellOrderId = "S1"; o.SellPrice = 110m; o.Quantity = 2m; }, rule);
+        State.Orders["S1"] = new OrderDto { Id = "S1", Status = "Open" };
+        SetMarket(price: 94m, change24h: -6m);
+        Gateway.Setup(g => g.CancelOrderAsync("S1")).ReturnsAsync(true);
+        KrakenOrder("S1", OrderStatus.Closed, filled: 2m, qty: 2m);
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        NoPlacements();
+        Assert.Equal("Sold", Assert.Single(await Orders()).Status);
+    }
+
+    [Fact]
     public async Task StopLoss_UnconfirmedReprice_IsAdoptedByUserRef_NotWrittenOffAsCancelled()
     {
         var r = Rule(); r.StopLossEnabled = true; r.StopLossPct = 95m; r.Active = false;

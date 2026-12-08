@@ -157,7 +157,16 @@ public class BracketMonitorJob
             tpFilled = tp.QuantityFilled;
             if (!IsLive(tp.Status))
             {
-                if (tp.QuantityFilled > 0)
+                // Part-filled and then cancelled/expired (e.g. by hand): the filled part took profit, the rest is still held
+                // and still needs its stop. Marking the whole bracket "TookProfit" left that remainder unprotected.
+                if (tp.QuantityFilled > 0 && tp.Status != OrderStatus.Closed && tp.QuantityFilled < bracket.Quantity)
+                {
+                    bracket.Quantity -= tp.QuantityFilled;
+                    tpFilled = 0m;
+                    bracket.TakeProfitOrderId = null;
+                    bracket.Note = $"Take-profit ended {tp.Status} after part-filling ({tp.QuantityFilled}); stop-loss still watched for the remaining {bracket.Quantity}";
+                }
+                else if (tp.QuantityFilled > 0)
                 {
                     // Legacy brackets also rested a stop order — release it
                     if (!string.IsNullOrEmpty(bracket.StopOrderId)) await _kraken.CancelOrderAsync(bracket.StopOrderId);
@@ -166,9 +175,12 @@ public class BracketMonitorJob
                     _logger.LogInformation("[Bracket] TP hit for bracket {Id}", bracket.Id);
                     return;
                 }
-                // Cancelled or expired without filling (e.g. by hand) — the stop below still applies
-                bracket.TakeProfitOrderId = null;
-                bracket.Note = "Take-profit order ended unfilled; stop-loss still watched";
+                else
+                {
+                    // Cancelled or expired without filling (e.g. by hand) — the stop below still applies
+                    bracket.TakeProfitOrderId = null;
+                    bracket.Note = "Take-profit order ended unfilled; stop-loss still watched";
+                }
             }
         }
 

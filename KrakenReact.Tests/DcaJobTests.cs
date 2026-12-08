@@ -137,6 +137,27 @@ public class DcaJobTests : OrderJobTestBase
     }
 
     [Fact]
+    public async Task MovingAverageFilter_FindsThePriceHistory_WhenTheRuleSpellsThePairDifferently()
+    {
+        // The rule says BTC/USD; the feed keys the pair as XBT/USD. The filter used an exact lookup and so
+        // skipped every run with "price data not available".
+        var item = new PriceDataItem { Symbol = "XBT/USD" };
+        item.TickerData = new TickerDataItem { LastTradePrice = 100m };
+        item.AddKlineHistory(Enumerable.Range(1, 30).Select(i => new DerivedKline
+        {
+            Interval = "OneDay", OpenTime = DateTime.UtcNow.AddDays(-i), Close = 80m,
+        }).ToList());
+        State.Prices["XBT/USD"] = item;
+        var rule = await Rule(r => { r.Symbol = "BTC/USD"; r.ConditionalEnabled = true; r.ConditionalMaPeriod = 20; });
+
+        await NewJob().ExecuteAsync(rule.Id, CancellationToken.None);
+
+        var result = (await Reload(rule.Id)).LastRunResult;
+        Assert.DoesNotContain("not available", result);
+        Assert.Contains("Conditional skip", result);
+    }
+
+    [Fact]
     public async Task MovingAverageFilter_BuysWhenThePriceIsBelowTheAverage()
     {
         var item = State.Prices["SOL/USD"];

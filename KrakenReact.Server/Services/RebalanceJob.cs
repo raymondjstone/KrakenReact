@@ -200,7 +200,8 @@ public class RebalanceJob
             var driftPct = currentPct - targetPct;
             var targetUsd = totalUsd * targetPct / 100m;
             var diffUsd = targetUsd - currentUsd;
-            var price = bal?.LatestPrice ?? 0m;
+            // An asset not held yet has no balance to take a price from; without the market price it could never be bought
+            var price = bal?.LatestPrice > 0 ? bal.LatestPrice : _state.LatestPrice(asset)?.Close ?? 0m;
             var diffQty = price > 0 ? diffUsd / price : 0m;
             return new RebalanceRow(asset, targetPct, currentPct, driftPct, diffUsd, diffQty, price,
                 diffUsd > 0 ? "BUY" : diffUsd < 0 ? "SELL" : "HOLD");

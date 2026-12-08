@@ -79,4 +79,27 @@ public class BracketStopExitTests : OrderJobTestBase
         Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("XBTUSD", OrderSide.Sell, OrderType.Market, 1m, 0m, It.IsAny<string?>(), false), Times.Never);
         Assert.Equal("Stopped", (await Reload(b.Id)).Status);
     }
+
+    [Fact]
+    public async Task ATakeProfitCancelledAfterPartFilling_KeepsTheStopWatchingTheRest()
+    {
+        var b = await ActiveBracket();
+        State.Prices["XBT/USD"].TickerData = new TickerDataItem { LastTradePrice = 100m }; // above the stop for now
+        Gateway.Setup(g => g.GetOrderInfoAsync("TP1"))
+            .ReturnsAsync(new CombinedOrder { Id = "TP1", Status = OrderStatus.Canceled, QuantityFilled = 0.4m, Quantity = 1m });
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        var after = await Reload(b.Id);
+        Assert.Equal("Active", after.Status);   // used to be written off as "TookProfit", leaving 0.6 unprotected
+        Assert.Equal(0.6m, after.Quantity);
+        Assert.Null(after.TakeProfitOrderId);
+
+        State.Prices["XBT/USD"].TickerData = new TickerDataItem { LastTradePrice = 90m };
+        ExitReturns(new Placement(true, "X1", null));
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("XBTUSD", OrderSide.Sell, OrderType.Market, 0.6m, 0m, It.IsAny<string?>(), false), Times.Once);
+        Assert.Equal("Stopped", (await Reload(b.Id)).Status);
+    }
 }

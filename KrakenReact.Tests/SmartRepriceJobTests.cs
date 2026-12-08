@@ -229,4 +229,32 @@ public class SmartRepriceJobTests : OrderJobTestBase
         await NewJob().ExecuteAsync(CancellationToken.None);
         NothingCancelledOrPlaced();
     }
+
+    [Fact]
+    public async Task ASellThatFilledFurtherJustBeforeTheCancel_IsReplacedOnlyForWhatIsLeft()
+    {
+        await Rule(r => { r.RepriceBuys = false; r.RepriceSells = true; });
+        Open("OLD", "Sell", 52_000m, qty: 0.1m);  // 4% above market; the cache thinks nothing has filled
+        Gateway.Setup(g => g.GetOrderInfoAsync("OLD"))
+            .ReturnsAsync(new CombinedOrder { Id = "OLD", Status = OrderStatus.Canceled, Quantity = 0.1m, QuantityFilled = 0.04m });
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("XBTUSD", OrderSide.Sell, OrderType.Limit, 0.06m, It.IsAny<decimal>(),
+            It.IsAny<string?>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AnOrderThatFilledCompletelyWhileBeingRepriced_IsNotReplaced()
+    {
+        await Rule(r => { r.RepriceBuys = false; r.RepriceSells = true; });
+        Open("OLD", "Sell", 52_000m, qty: 0.1m);
+        Gateway.Setup(g => g.GetOrderInfoAsync("OLD"))
+            .ReturnsAsync(new CombinedOrder { Id = "OLD", Status = OrderStatus.Closed, Quantity = 0.1m, QuantityFilled = 0.1m });
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync(It.IsAny<string>(), It.IsAny<OrderSide>(), It.IsAny<OrderType>(),
+            It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
+    }
 }

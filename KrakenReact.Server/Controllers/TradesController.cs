@@ -161,7 +161,8 @@ public class TradesController : ControllerBase
         foreach (var t in trades)
         {
             var sym = t.Symbol ?? "";
-            var asset = sym.Contains('/') ? sym.Split('/')[0] : _state.NormalizeOrderSymbolBase(sym);
+            // Normalized either way: "XBT/USD" and "XXBTZUSD" are the same BTC position
+            var asset = TradingStateService.NormalizeAsset(sym.Contains('/') ? sym.Split('/')[0] : _state.NormalizeOrderSymbolBase(sym));
 
             if (!totalQty.ContainsKey(asset)) { totalQty[asset] = 0m; avgCost[asset] = 0m; cumPnl[asset] = 0m; }
 
@@ -214,48 +215,89 @@ public class TradesController : ControllerBase
         return Ok(results.Cast<dynamic>().OrderByDescending(r => (DateTime)r.timestamp).ToList());
     }
 
-    /// <summary>GET /api/trades/summary — realised P/L per symbol grouped by base asset</summary>
+    /// <summary>
+    /// GET /api/trades/summary — totals and realised P/L per base asset, in USD.
+    /// Realised P/L is each sell's proceeds less the running average cost of what was sold (the same replay as /pnl).
+    /// It used to sum Kraken's ClosedProfitLoss, which is only filled in for margin positions, so on spot it was always 0;
+    /// and costs/proceeds added GBP, EUR and BTC amounts to USD ones as raw numbers.
+    /// </summary>
     [HttpGet("summary")]
     public async Task<IActionResult> GetSummary()
     {
-        var trades = await _db.GetTradesAsync();
-        var result = trades
-            .GroupBy(t =>
-            {
-                var sym = t.Symbol ?? "";
-                return sym.Contains('/') ? sym.Split('/')[0] : _state.NormalizeOrderSymbolBase(sym);
-            })
-            .Select(g =>
-            {
-                var buys = g.Where(t => t.Side == OrderSide.Buy).ToList();
-                var sells = g.Where(t => t.Side == OrderSide.Sell).ToList();
-                var totalBoughtQty = buys.Sum(t => t.Quantity);
-                var totalSoldQty = sells.Sum(t => t.Quantity);
-                var totalCost = buys.Sum(t => t.QuoteQuantity > 0 ? t.QuoteQuantity : t.Price * t.Quantity);
-                var totalProceeds = sells.Sum(t => t.QuoteQuantity > 0 ? t.QuoteQuantity : t.Price * t.Quantity);
-                var totalFees = g.Sum(t => t.Fee);
-                var avgCost = totalBoughtQty > 0 ? totalCost / totalBoughtQty : 0m;
-                var realisedPl = sells.Sum(t => t.ClosedProfitLoss ?? 0m);
-                var lastTrade = g.Max(t => t.Timestamp);
+        var trades = (await _db.GetTradesAsync()).OrderBy(t => t.Timestamp).ToList();
 
-                return new
-                {
-                    asset = g.Key,
-                    tradeCount = g.Count(),
-                    totalBoughtQty = Math.Round(totalBoughtQty, 6),
-                    totalSoldQty = Math.Round(totalSoldQty, 6),
-                    netQty = Math.Round(totalBoughtQty - totalSoldQty, 6),
-                    totalCost = Math.Round(totalCost, 2),
-                    totalProceeds = Math.Round(totalProceeds, 2),
-                    totalFees = Math.Round(totalFees, 4),
-                    avgCostPerUnit = Math.Round(avgCost, 6),
-                    realisedPl = Math.Round(realisedPl, 2),
-                    lastTrade,
-                };
-            })
-            .OrderByDescending(s => s.lastTrade)
-            .ToList();
+        var assetOf = new Dictionary<string, string>();
+        var usdPerUnit = new Dictionary<string, decimal>();
+        var rows = new Dictionary<string, SummaryRow>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var t in trades)
+        {
+            var sym = t.Symbol ?? "";
+            if (!assetOf.TryGetValue(sym, out var asset))
+                assetOf[sym] = asset = TradingStateService.NormalizeAsset(sym.Contains('/') ? sym.Split('/')[0] : _state.NormalizeOrderSymbolBase(sym));
+            if (!usdPerUnit.TryGetValue(sym, out var rate))
+                usdPerUnit[sym] = rate = _state.UsdPerQuoteUnit(_state.NormalizeOrderSymbolQuote(sym));
+
+            if (!rows.TryGetValue(asset, out var row)) rows[asset] = row = new SummaryRow();
+            row.TradeCount++;
+            if (t.Timestamp > row.LastTrade) row.LastTrade = t.Timestamp;
+            if (rate <= 0m) row.Unpriced = true;
+
+            var valueUsd = (t.QuoteQuantity > 0 ? t.QuoteQuantity : t.Price * t.Quantity) * rate;
+            row.FeesUsd += t.Fee * rate;
+
+            if (t.Side == OrderSide.Buy)
+            {
+                row.BoughtQty += t.Quantity;
+                row.CostUsd += valueUsd;
+                row.PoolCost += valueUsd;
+                row.PoolQty += t.Quantity;
+            }
+            else
+            {
+                row.SoldQty += t.Quantity;
+                row.ProceedsUsd += valueUsd;
+                var take = Math.Min(t.Quantity, row.PoolQty);
+                var costOfSold = row.PoolQty > 0 ? row.PoolCost / row.PoolQty * take : 0m;
+                // Coins sold beyond what the history shows being bought (deposits, staking) have no known cost: their
+                // proceeds are left out rather than counted as pure profit
+                var proceedsOfKnown = t.Quantity > 0 ? valueUsd * take / t.Quantity : 0m;
+                row.RealisedUsd += proceedsOfKnown - costOfSold;
+                row.PoolCost -= costOfSold;
+                row.PoolQty -= take;
+            }
+        }
+
+        var result = rows.Select(kv =>
+        {
+            var r = kv.Value;
+            return new
+            {
+                asset = kv.Key,
+                tradeCount = r.TradeCount,
+                totalBoughtQty = Math.Round(r.BoughtQty, 6),
+                totalSoldQty = Math.Round(r.SoldQty, 6),
+                netQty = Math.Round(r.BoughtQty - r.SoldQty, 6),
+                totalCost = Math.Round(r.CostUsd, 2),
+                totalProceeds = Math.Round(r.ProceedsUsd, 2),
+                totalFees = Math.Round(r.FeesUsd, 4),
+                avgCostPerUnit = r.BoughtQty > 0 ? Math.Round(r.CostUsd / r.BoughtQty, 6) : 0m,
+                // Unknown rather than wrong when a trade was in a currency that can't be valued in USD
+                realisedPl = r.Unpriced ? (decimal?)null : Math.Round(r.RealisedUsd, 2),
+                lastTrade = r.LastTrade,
+            };
+        })
+        .OrderByDescending(s => s.lastTrade)
+        .ToList();
 
         return Ok(result);
+    }
+
+    private sealed class SummaryRow
+    {
+        public int TradeCount;
+        public DateTime LastTrade;
+        public bool Unpriced;
+        public decimal BoughtQty, SoldQty, CostUsd, ProceedsUsd, FeesUsd, RealisedUsd, PoolQty, PoolCost;
     }
 }

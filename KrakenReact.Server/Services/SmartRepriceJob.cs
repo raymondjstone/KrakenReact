@@ -167,7 +167,7 @@ public class SmartRepriceJob
                 return $"{o.Side}@{o.Price}" + (parts.Any() ? $"({string.Join(",", parts)})" : "(ok-but-in-range)");
             });
             var detail = openOrders.Any() ? string.Join("; ", reasons) : "no open orders";
-            rule.LastResult = $"0 open candidates · mkt={currentPrice:F2}" +
+            rule.LastResult = $"0 open candidates · mkt={currentPrice:0.########}" +
                               (closedCount > 0 ? $" · {closedCount} closed/cancelled ignored" : "") +
                               $" · {detail}";
             rule.LastRunAt = DateTime.UtcNow;
@@ -234,6 +234,21 @@ public class SmartRepriceJob
             if (_state.Orders.TryGetValue(order.Id, out var existingOrder))
                 existingOrder.Status = "Cancelled";
 
+            // The order may have filled further between the cached read and the cancel. Re-placing the stale remainder
+            // would buy more than was asked for, or — for a sell — ask for coins already sold, be rejected, and leave
+            // nothing on the book. Kraken's final fill decides what is left to re-place.
+            var finalInfo = await _kraken.GetOrderInfoAsync(order.Id);
+            if (finalInfo != null && finalInfo.QuantityFilled > order.QuantityFilled)
+            {
+                var stillOpen = Math.Max(order.Quantity - finalInfo.QuantityFilled, 0m);
+                newQty = ComputeRepriceQuantity(isBuy, stillOpen, order.Price, newPrice, lotDecimals);
+                if (newQty <= 0)
+                {
+                    skipped.Add($"{order.Side}@{order.Price} filled completely while being repriced");
+                    continue;
+                }
+            }
+
             var safeId = order.Id.Length > 8 ? order.Id[..8] : order.Id;
             // With recovery: the old order is already cancelled, so an ambiguous failure here must be looked up (the new order
             // is often accepted even when the reply is lost) before it is reported as "cancelled and not re-placed"
@@ -288,8 +303,8 @@ public class SmartRepriceJob
             ? $"ERROR — cancelled but re-place failed: {string.Join("; ", placeFailed)}" +
               (repriced > 0 ? $" · {repriced} succeeded" : "")
             : repriced > 0
-                ? $"Repriced {repriced}/{candidates.Count} · mkt={currentPrice:F2}"
-                : $"Checked {candidates.Count}, in range · mkt={currentPrice:F2}" +
+                ? $"Repriced {repriced}/{candidates.Count} · mkt={currentPrice:0.########}"
+                : $"Checked {candidates.Count}, in range · mkt={currentPrice:0.########}" +
                   (skipped.Any() ? $" · skipped: {string.Join("; ", skipped)}" : "");
         rule.LastRunAt = DateTime.UtcNow;
 

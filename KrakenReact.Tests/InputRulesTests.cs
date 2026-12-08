@@ -109,6 +109,8 @@ public class InputRulesTests
     [InlineData("BTC:150")]
     [InlineData("BTC:60,ETH:60")]           // 120% in total
     [InlineData("BTC:50,BTC:30")]           // duplicate
+    [InlineData("BTC:40,XBT:30")]           // the same coin under its Kraken name
+    [InlineData("btc:40,BTC:30")]           // the same coin in another case
     [InlineData("BTC:1:2")]
     [InlineData(":50")]
     [InlineData("BT C:50")]

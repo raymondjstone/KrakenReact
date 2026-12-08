@@ -66,12 +66,22 @@ public class StopLossTakeProfitJob
         }
 
         // The three checks are independent: a failure in one must not stop the others running this tick
+        _actedOnThisTick.Clear();
+        _committedSells = null;
         await RunCheckAsync("StopLoss", () => CheckStopLossTakeProfitAsync(ct));
         await RunCheckAsync("TrailingStop", () => CheckTrailingStopAsync(ct));
         await RunCheckAsync("ProfitLadder", () => CheckProfitLadderAsync(ct));
     }
 
     private static DateTime _feedStaleNotifiedAt = DateTime.MinValue;
+
+    /// <summary>Assets a check has already sold (or may have sold) this tick. Every check reads the same balance
+    /// snapshot, so without this a stop-loss market sell was followed by a trailing-stop sell of the same coins —
+    /// rejected for insufficient funds, with a false "FAILED" alert.</summary>
+    private readonly HashSet<string> _actedOnThisTick = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool AlreadyActedOn(string asset) => _actedOnThisTick.Contains(TradingStateService.NormalizeAsset(asset));
+    private void MarkActedOn(string asset) => _actedOnThisTick.Add(TradingStateService.NormalizeAsset(asset));
 
     /// <summary>Tells the user their protection is paused — at most once an hour, so a long outage isn't a flood.</summary>
     private async Task NotifyFeedStaleAsync()
@@ -121,7 +131,7 @@ public class StopLossTakeProfitJob
         {
             if (FIAT.Contains(bal.Asset)) continue;
             if (excluded.Contains(TradingStateService.NormalizeAsset(bal.Asset))) continue;
-            if (bal.Available <= 0 || bal.LatestValue < 5m) continue;
+            if (SellableQty(bal) <= 0 || bal.LatestValue < 5m) continue;
             if (!bal.TotalCostBasis.HasValue || bal.TotalCostBasis.Value <= 0 || bal.Total <= 0) continue;
 
             // One asset failing (network error, rejection) must not stop the rest being protected
@@ -135,6 +145,7 @@ public class StopLossTakeProfitJob
         var avgCost = bal.TotalCostBasis!.Value / bal.Total;
         var currentPrice = bal.LatestPrice;
         if (currentPrice <= 0) return;
+        var sellable = SellableQty(bal);
 
         var changePct = (currentPrice - avgCost) / avgCost * 100m;
 
@@ -148,18 +159,19 @@ public class StopLossTakeProfitJob
 
             if (_state.DryRunJobs)
             {
-                _logger.LogInformation("[StopLoss] DRY RUN — would market-sell {Qty} {Asset}", bal.Available, bal.Asset);
+                _logger.LogInformation("[StopLoss] DRY RUN — would market-sell {Qty} {Asset}", sellable, bal.Asset);
                 await _notify.Pushover($"DRY RUN — Stop-Loss {bal.Asset}",
-                    $"Would sell {bal.Available:F4} {bal.Asset} at market (down {Math.Abs(changePct):F1}% from avg cost {avgCost:F4})");
+                    $"Would sell {sellable:F4} {bal.Asset} at market (down {Math.Abs(changePct):F1}% from avg cost {avgCost:F4})");
                 return;
             }
 
             var clientId = KrakenReact.Server.Utils.ClientOrderId.GenerateTimestampWithPrefix("SL");
-            var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, OrderSide.Sell, OrderType.Market, bal.Available, 0, clientId);
+            var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, OrderSide.Sell, OrderType.Market, sellable, 0, clientId);
+            if (result.Success || result.Unknown) MarkActedOn(bal.Asset);
             if (result.Success)
             {
                 await _notify.Pushover($"Stop-Loss Triggered — {bal.Asset}",
-                    $"Sold {bal.Available:F4} {bal.Asset} at market price (down {Math.Abs(changePct):F1}% from avg cost {avgCost:F4})");
+                    $"Sold {sellable:F4} {bal.Asset} at market price (down {Math.Abs(changePct):F1}% from avg cost {avgCost:F4})");
                 _logger.LogInformation("[StopLoss] Stop-loss order placed for {Asset}", bal.Asset);
             }
             else
@@ -181,18 +193,19 @@ public class StopLossTakeProfitJob
 
             if (_state.DryRunJobs)
             {
-                _logger.LogInformation("[TakeProfit] DRY RUN — would limit-sell {Qty} {Asset} @ {Price}", bal.Available, bal.Asset, currentPrice);
+                _logger.LogInformation("[TakeProfit] DRY RUN — would limit-sell {Qty} {Asset} @ {Price}", sellable, bal.Asset, currentPrice);
                 await _notify.Pushover($"DRY RUN — Take-Profit {bal.Asset}",
-                    $"Would limit-sell {bal.Available:F4} {bal.Asset} @ {currentPrice:F4} (up {changePct:F1}% from avg {avgCost:F4})");
+                    $"Would limit-sell {sellable:F4} {bal.Asset} @ {currentPrice:F4} (up {changePct:F1}% from avg {avgCost:F4})");
                 return;
             }
 
             var clientId = KrakenReact.Server.Utils.ClientOrderId.GenerateTimestampWithPrefix("TP");
-            var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, OrderSide.Sell, OrderType.Limit, bal.Available, currentPrice, clientId, postOnly: false);
+            var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, OrderSide.Sell, OrderType.Limit, sellable, currentPrice, clientId, postOnly: false);
+            if (result.Success || result.Unknown) MarkActedOn(bal.Asset);
             if (result.Success)
             {
                 await _notify.Pushover($"Take-Profit Triggered — {bal.Asset}",
-                    $"Limit sell {bal.Available:F4} {bal.Asset} @ {currentPrice:F4} (up {changePct:F1}% from avg {avgCost:F4})");
+                    $"Limit sell {sellable:F4} {bal.Asset} @ {currentPrice:F4} (up {changePct:F1}% from avg {avgCost:F4})");
                 _logger.LogInformation("[TakeProfit] Take-profit order placed for {Asset}", bal.Asset);
             }
             else
@@ -227,10 +240,12 @@ public class StopLossTakeProfitJob
                 if (_state.TrailingHighPrices.TryRemove(bal.Asset, out _)) changed = true;
                 continue;
             }
-            if (bal.Available <= 0) continue;
+            var sellable = SellableQty(bal);
+            if (sellable <= 0) continue;
 
             var currentPrice = bal.LatestPrice;
             if (currentPrice <= 0) continue;
+            if (AlreadyActedOn(bal.Asset)) continue; // the coins were just sold by another check this tick
 
             try
             {
@@ -252,18 +267,19 @@ public class StopLossTakeProfitJob
                 if (_state.DryRunJobs)
                 {
                     await _notify.Pushover($"DRY RUN — Trailing Stop {bal.Asset}",
-                        $"Would market-sell {bal.Available:F4} {bal.Asset} — dropped {dropPct:F1}% from high {high:F4}");
+                        $"Would market-sell {sellable:F4} {bal.Asset} — dropped {dropPct:F1}% from high {high:F4}");
                     _state.TrailingHighPrices[bal.Asset] = currentPrice;
                     changed = true;
                     continue;
                 }
 
                 var clientId = KrakenReact.Server.Utils.ClientOrderId.GenerateTimestampWithPrefix("TS");
-                var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, OrderSide.Sell, OrderType.Market, bal.Available, 0, clientId);
+                var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, OrderSide.Sell, OrderType.Market, sellable, 0, clientId);
+                if (result.Success || result.Unknown) MarkActedOn(bal.Asset);
                 if (result.Success)
                 {
                     await _notify.Pushover($"Trailing Stop Triggered — {bal.Asset}",
-                        $"Sold {bal.Available:F4} {bal.Asset} at market — dropped {dropPct:F1}% from high {high:F4}");
+                        $"Sold {sellable:F4} {bal.Asset} at market — dropped {dropPct:F1}% from high {high:F4}");
                     _logger.LogInformation("[TrailingStop] Order placed for {Asset}", bal.Asset);
                     _state.TrailingHighPrices.TryRemove(bal.Asset, out _);
                     changed = true;
@@ -289,6 +305,29 @@ public class StopLossTakeProfitJob
         if (changed && ShouldPersistHighs(_savedHighs, _state.TrailingHighPrices, _lastHighsSaveUtc, DateTime.UtcNow))
             await SaveTrailingHighsAsync(ct);
     }
+
+    /// <summary>
+    /// How much of a balance a protective sell may use: the available balance, less anything already committed to open sell
+    /// orders. Available only catches up with a new order at the next balance refresh (up to an hour), so a take-profit or
+    /// ladder sell that rested on the book left it unchanged — and the next tick tried to sell the same coins again, was
+    /// rejected for insufficient funds and alerted "FAILED" every five minutes.
+    /// </summary>
+    private decimal SellableQty(BalanceDto bal)
+    {
+        // Worked out once per tick: resolving an order's symbol scans the symbol table, so doing it per balance per order
+        // was needlessly quadratic. Orders this tick places are covered by _actedOnThisTick instead.
+        _committedSells ??= _state.Orders.Values
+            .Where(o => o.Side == "Sell" && TradingStateService.IsOpenOrderStatus(o.Status))
+            .GroupBy(o => _state.NormalizeOrderSymbolBase(o.Symbol), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Sum(o => Math.Max(o.Quantity - o.QuantityFilled, 0m)), StringComparer.OrdinalIgnoreCase);
+        var committed = _committedSells.GetValueOrDefault(TradingStateService.NormalizeAsset(bal.Asset));
+        return SellableQty(bal.Total, bal.Available, committed);
+    }
+
+    private Dictionary<string, decimal>? _committedSells;
+
+    internal static decimal SellableQty(decimal total, decimal available, decimal committedToOpenSells) =>
+        Math.Max(Math.Min(available, total - committedToOpenSells), 0m);
 
     /// <summary>True while a balance is a real position (worth more than dust).</summary>
     internal static bool IsPositionHeld(decimal total, decimal latestValueUsd) => total > 0 && latestValueUsd >= 5m;
@@ -448,14 +487,17 @@ public class StopLossTakeProfitJob
             (DateTime.UtcNow - rule.LastTriggeredAt.Value).TotalHours < rule.CooldownHours)
             return;
 
-        if (bal.Available <= 0) return;
+        var sellable = SellableQty(bal);
+        if (sellable <= 0) return;
         if (changePct < rule.TriggerPct) return;
+        // Another check (or an earlier rung) already sold from this balance this tick — the snapshot's Available is stale
+        if (AlreadyActedOn(bal.Asset)) return;
 
         _logger.LogInformation("[ProfitLadder] {Asset} up {Pct:F1}% — triggering rule {Id} (sell {SellPct}%)",
             bal.Asset, changePct, rule.Id, rule.SellPct);
 
         // Floor rather than round (never sell more than the rule's share); PlaceOrderAsync applies the pair's lot precision
-        var sellQty = KrakenReact.Server.Utils.DecimalMath.FloorToDecimals(bal.Available * rule.SellPct / 100m, 8);
+        var sellQty = KrakenReact.Server.Utils.DecimalMath.FloorToDecimals(sellable * rule.SellPct / 100m, 8);
         if (sellQty <= 0) return;
 
         var sym = FindSymbol(bal.Asset);
@@ -482,7 +524,7 @@ public class StopLossTakeProfitJob
 
         // Disarm on success and on an unconfirmed outcome (the sell may exist — don't risk selling the slice twice);
         // a definite failure stays armed and is retried after the cooldown.
-        if (result.Success || result.Unknown) disarmed.Add(rule.Id);
+        if (result.Success || result.Unknown) { disarmed.Add(rule.Id); MarkActedOn(bal.Asset); }
 
         if (result.Success)
         {

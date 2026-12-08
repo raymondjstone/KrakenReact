@@ -206,4 +206,22 @@ public class RebalanceJobTests : OrderJobTestBase
 
         NothingPlaced();
     }
+
+    [Fact]
+    public async Task ATargetNotHeldYet_IsBoughtAtTheMarketPrice()
+    {
+        Balance("BTC", 1m, 100m);
+        Balance("USD", 100m, 1m);
+        var eth = new PriceDataItem { Symbol = "ETH/USD" };
+        eth.TickerData = new TickerDataItem { LastTradePrice = 10m };
+        State.Prices["ETH/USD"] = eth;
+        var s = await Schedule("BTC:50,USD:30,ETH:20", drift: 5m);  // no ETH balance at all
+
+        await NewJob().ExecuteAsync(s.Id);
+
+        // 20% of $200 = $40 of ETH at $10 — it used to fail every run with "no current price"
+        Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("ETHUSD", OrderSide.Buy, OrderType.Limit,
+            It.Is<decimal>(q => Math.Abs(q - 4m) < 0.01m), 10m, It.IsAny<string?>(), false), Times.Once);
+        Assert.DoesNotContain("no current price", (await Reload(s.Id)).LastRunResult);
+    }
 }

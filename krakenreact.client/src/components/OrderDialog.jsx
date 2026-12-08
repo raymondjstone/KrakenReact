@@ -24,6 +24,24 @@ async function fetchSymbolConstraints() {
   return _symbolsFetch;
 }
 
+/**
+ * The balance-style asset name for a pair ("XBT/USD" -> "BTC", "XXRPZUSD" -> "XRP", "ETH/GBP" -> "ETH"), matching the
+ * server's NormalizeAsset. Stripping every leading X used to turn XRP into "RP", XLM into "LM" and XBT into "BT", so the
+ * ATR sizing and the fetched available balance silently found nothing for those coins.
+ */
+function balanceAssetOf(symbol) {
+  const s = (symbol || '').toUpperCase();
+  let part;
+  if (s.includes('/')) part = s.split('/')[0];
+  else {
+    // Legacy REST names are X + 3 letters, then Z + fiat (XXBTZUSD); anything else just drops its quote (XTZUSD -> XTZ)
+    const legacy = s.match(/^(X[A-Z]{3})Z(USD|EUR|GBP|CAD|JPY|AUD|CHF)$/);
+    part = legacy ? legacy[1] : s.replace(/(USDT|USDC|USD|EUR|GBP)$/, '');
+  }
+  if (part.length === 4 && part.startsWith('X')) part = part.slice(1); // XXBT, XETH, XXRP
+  return part === 'XBT' ? 'BTC' : part;
+}
+
 function findSymbolInfo(symbolsList, symbol) {
   if (!symbolsList || !symbol) return null;
   const noSlash = symbol.replace('/', '');
@@ -106,9 +124,8 @@ export default function OrderDialog({ isOpen, onClose, editOrder, symbol: initia
       if (cancelled) return;
       const list = r.data || [];
       const usdBal = list.find((b) => b.asset === 'USD' || b.asset === 'ZUSD');
-      const s = symbol || '';
-      const base = s.split('/')[0].replace(/^X/, '') || '';
-      const baseBal = base ? list.find((b) => b.asset === base || b.asset === 'X' + base) : null;
+      const base = balanceAssetOf(symbol);
+      const baseBal = base ? list.find((b) => b.asset === base) : null;
       setFetchedBalances({ usdAvailable: usdBal?.available || 0, available: baseBal?.available || 0 });
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -140,11 +157,7 @@ export default function OrderDialog({ isOpen, onClose, editOrder, symbol: initia
   const effectiveAvailable = available || fetchedBalances.available;
   const orderValue = price && quantity ? (Number(price) * Number(quantity)).toFixed(2) : '';
 
-  const baseAsset = (() => {
-    const s = symbol || '';
-    const part = s.split('/')[0].split('USD')[0];
-    return part.replace(/^X/, '') || '';
-  })();
+  const baseAsset = balanceAssetOf(symbol);
   const atrInfo = atrData ? (atrData[baseAsset] || null) : null;
   const atrPct = atrInfo?.atrPct || 0;
 
@@ -255,7 +268,9 @@ export default function OrderDialog({ isOpen, onClose, editOrder, symbol: initia
             if (Number(bracketStopPct) > 0) payload.bracketStopPct = Number(bracketStopPct);
             if (Number(bracketTpPct) > 0) payload.bracketTakeProfitPct = Number(bracketTpPct);
           }
-          await api.post('/orders', payload, { timeout: ORDER_TIMEOUT_MS });
+          const r = await api.post('/orders', payload, { timeout: ORDER_TIMEOUT_MS });
+          // Placed, but its bracket wasn't saved — the order is unprotected and the user must know
+          if (r.data?.warning) window.alert(r.data.warning);
         }
       };
 

@@ -129,6 +129,9 @@ public static class InputRules
         var parts = (targets ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0) { error = "Targets are required, e.g. \"BTC:40,ETH:30,USD:30\"."; return false; }
 
+        // Keyed by the canonical asset too: "BTC" and "XBT" are the same coin, and the job would trade it once per entry
+        var canonical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var part in parts)
         {
             var kv = part.Split(':');
@@ -140,6 +143,10 @@ public static class InputRules
 
             if (!parsed.TryAdd(kv[0].Trim(), pct))
             { error = $"{kv[0].Trim()} appears more than once."; return false; }
+
+            var asset = TradingStateService.NormalizeAsset(kv[0].Trim().ToUpperInvariant());
+            if (!canonical.TryAdd(asset, kv[0].Trim()))
+            { error = $"{canonical[asset]} and {kv[0].Trim()} are the same asset ({asset}) — list it once."; return false; }
         }
 
         var total = parsed.Values.Sum();

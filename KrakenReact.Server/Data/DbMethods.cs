@@ -116,7 +116,13 @@ public class DbMethods
                 }
 
                 try { await context.SaveChangesAsync(); }
-                catch (DbUpdateException ex) when (ex.InnerException is SqlException sqlEx && (sqlEx.Number == 2627 || sqlEx.Number == 2601)) { }
+                catch (DbUpdateException ex) when (ex.InnerException is SqlException sqlEx && (sqlEx.Number == 2627 || sqlEx.Number == 2601))
+                {
+                    // Another writer inserted one of these keys first. The whole batch is discarded with it, so say so —
+                    // silently dropping up to 50 rows made missing data impossible to trace.
+                    _logger.LogWarning("Upsert of {Count} {Entity} row(s) not saved: another writer inserted one of the same keys first",
+                        batch.Count, typeof(TEntity).Name);
+                }
                 return true;
             });
         }

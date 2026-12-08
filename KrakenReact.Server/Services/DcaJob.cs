@@ -132,7 +132,7 @@ public class DcaJob
             // Feature: ATR-adjusted position sizing
             if (rule.AtrSizingEnabled && rule.AtrRiskUsd > 0)
             {
-                if (_state.Prices.TryGetValue(rule.Symbol, out var atrPriceItem))
+                if (_state.Prices.TryGetValue(_state.ResolveSymbolKey(rule.Symbol), out var atrPriceItem))
                 {
                     var klines = atrPriceItem.GetKlineSnapshot()
                         .Where(k => k.Interval == "OneDay" && k.Close > 0 && k.High > 0 && k.Low > 0)
@@ -178,7 +178,7 @@ public class DcaJob
             // Feature: MA conditional filter
             if (rule.ConditionalEnabled && rule.ConditionalMaPeriod > 0)
             {
-                if (!_state.Prices.TryGetValue(rule.Symbol, out var priceItem))
+                if (!_state.Prices.TryGetValue(_state.ResolveSymbolKey(rule.Symbol), out var priceItem))
                 {
                     rule.LastRunResult = "Conditional skip — price data not available";
                     rule.LastRunAt = DateTime.UtcNow;

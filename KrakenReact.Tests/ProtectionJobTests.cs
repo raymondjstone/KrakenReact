@@ -229,6 +229,56 @@ public class ProtectionJobTests : OrderJobTestBase
         Assert.Equal(100m, State.TrailingHighPrices["BTC"]); // not forgotten
     }
 
+    [Fact]
+    public async Task StopLossAndTrailingStopBothTriggered_TheCoinsAreSoldOnlyOnce()
+    {
+        State.StopLossEnabled = true; State.StopLossPct = 5m;
+        State.TrailingStopEnabled = true; State.TrailingStopPct = 5m;
+        var job = NewJob();
+
+        Holding("BTC", price: 100m);
+        await job.ExecuteAsync(CancellationToken.None);   // records the high at cost — neither fires
+        NothingPlaced();
+
+        Holding("BTC", price: 90m);                        // -10% from cost AND from the high
+        await job.ExecuteAsync(CancellationToken.None);
+
+        Sold("XBTUSD", OrderType.Market, 1m, Times.Once());
+    }
+
+    [Fact]
+    public async Task TakeProfitAndProfitLadderBothTriggered_TheLadderWaitsForTheNextTick()
+    {
+        State.TakeProfitEnabled = true; State.TakeProfitPct = 10m;
+        await Seed(new ProfitLadderRule { Symbol = "BTC/USD", TriggerPct = 10m, SellPct = 50m, CooldownHours = 0 });
+        Holding("BTC", price: 120m, total: 2m);
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Sold("XBTUSD", OrderType.Limit, 2m, Times.Once()); // take-profit
+        Sold("XBTUSD", OrderType.Limit, 1m, Times.Never()); // ladder slice of coins already committed
+    }
+
+    [Fact]
+    public async Task TakeProfit_CoinsAlreadyInARestingSell_AreNotSoldAgain_WhileTheBalanceIsStale()
+    {
+        State.TakeProfitEnabled = true; State.TakeProfitPct = 10m;
+        Holding("BTC", price: 120m, total: 2m);  // Available still 2 — the balance refresh hasn't seen the order yet
+        State.Orders["TP1"] = new OrderDto { Id = "TP1", Symbol = "XBTUSD", Side = "Sell", Status = "Open", Quantity = 2m, Price = 120m };
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        NothingPlaced();
+    }
+
+    [Theory]
+    [InlineData(2, 2, 0, 2)]      // nothing committed
+    [InlineData(2, 2, 0.5, 1.5)]  // stale available: an open sell holds 0.5
+    [InlineData(2, 1.5, 0.5, 1.5)] // available already reflects the order
+    [InlineData(2, 2, 3, 0)]      // never negative
+    public void SellableQty_IsTheAvailableBalanceLessOpenSells(double total, double available, double committed, double expected) =>
+        Assert.Equal((decimal)expected, StopLossTakeProfitJob.SellableQty((decimal)total, (decimal)available, (decimal)committed));
+
     // ── Profit ladder ───────────────────────────────────────────────────────
 
     [Fact]
