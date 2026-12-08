@@ -113,7 +113,10 @@ public class ScheduledOrderController : ControllerBase
         if (req.StartAt < DateTime.UtcNow.AddMinutes(-1)) return BadRequest("StartAt must be in the future");
 
         var intervalTicks = (req.EndAt - req.StartAt).Ticks / (req.Slices - 1);
-        var sliceQty = Math.Round(req.TotalQuantity / req.Slices, 8);
+        // Floored, so the slices never add up to more than the total (rounding could round up, and selling a whole balance
+        // left the last slice short of funds); placement then floors each to the pair's lot size
+        var sliceQty = OrdersController.LadderSliceQty(req.TotalQuantity, req.Slices, 8);
+        if (sliceQty <= 0) return BadRequest($"TotalQuantity is too small to split into {req.Slices} slices");
 
         var created = new List<ScheduledOrder>();
         for (int i = 0; i < req.Slices; i++)

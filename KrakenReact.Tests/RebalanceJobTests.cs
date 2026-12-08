@@ -59,6 +59,23 @@ public class RebalanceJobTests : OrderJobTestBase
         Assert.Contains("no action", (await Reload(s.Id)).LastRunResult);
     }
 
+    [Theory]
+    [InlineData("btc:50,eth:50")]
+    [InlineData("XBT:50,ETH:50")]
+    public async Task TargetsTypedInAnyCaseOrAlias_TradeTheRightAsset(string targets)
+    {
+        Balance("BTC", 2m, 100m); Balance("ETH", 0.5m, 100m);
+        Balance("USD", 0.01m, 1m);
+        var s = await Schedule(targets, drift: 5m);
+
+        await NewJob().ExecuteAsync(s.Id);
+
+        // Used to fail with "no symbol found" / "nothing available to sell" after computing the drift
+        Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("XBTUSD", OrderSide.Sell, OrderType.Limit,
+            It.Is<decimal>(q => Math.Abs(q - 0.75m) < 0.01m), It.IsAny<decimal>(), It.IsAny<string?>(), false), Times.Once);
+        Assert.DoesNotContain("no symbol", (await Reload(s.Id)).LastRunResult);
+    }
+
     [Fact]
     public async Task OutsideTheThreshold_SellsTheExcess_AndCapsTheBuyToFreeCash()
     {
@@ -71,7 +88,7 @@ public class RebalanceJobTests : OrderJobTestBase
         // Total ≈ 250: BTC target ≈125 → sell ≈0.75; ETH wants ≈0.75 more but only ~$0.01 is free
         Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("XBTUSD", OrderSide.Sell, OrderType.Limit,
             It.Is<decimal>(q => Math.Abs(q - 0.75m) < 0.01m), It.IsAny<decimal>(), It.IsAny<string?>(), false), Times.Once);
-        Placed("ETHUSD", OrderSide.Buy, 0.0001m, Times.Once());   // the buy is cut down to the ~$0.01 that is free, not sent in full
+        Placed("ETHUSD", OrderSide.Buy, 0.0000996m, Times.Once());   // cut down to the ~$0.01 that is free, less room for the 0.4% fee
     }
 
     [Fact]
@@ -123,7 +140,7 @@ public class RebalanceJobTests : OrderJobTestBase
         await NewJob().ExecuteAsync(s.Id);
 
         // wants far more ETH than $20 buys; it spends the $20 and no more (0.2 ETH at 100)
-        Placed("ETHUSD", OrderSide.Buy, 0.2m, Times.Once());
+        Placed("ETHUSD", OrderSide.Buy, 0.19920318m, Times.Once());   // $20 / ($100 × 1.004): the fee comes out of the same cash
     }
 
     [Fact]

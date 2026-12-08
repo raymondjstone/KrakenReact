@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 import { formatPrice } from '../utils/formatters';
 
 const DIRECTION_COLOR = { Up: 'var(--green)', Down: 'var(--red)', None: 'var(--text-muted)' };
@@ -132,7 +132,7 @@ export default function MarketAnalysisPage() {
       .then(r => { setReport(r.data); setError(''); setLoading(false); })
       .catch(e => {
         setReport(null);
-        setError(e.response?.data?.error || 'Analysis failed');
+        setError(errorMessage(e, 'Analysis failed'));
         setLoading(false);
       });
   }, [symbol, effectiveInterval, minDrop, minSurge, reversal, stake]);

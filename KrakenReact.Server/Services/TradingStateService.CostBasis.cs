@@ -15,19 +15,29 @@ public partial class TradingStateService
 
     /// <summary>Rebuilds <see cref="CostBasis"/> from the cached trades. Called when trades refresh, so the stop-loss /
     /// take-profit / profit-ladder jobs no longer depend on someone loading the balances page to populate it.</summary>
-    public void RecalculateCostBasis()
+    public void RecalculateCostBasis() =>
+        _costBasis = CostBasisCalculator.Compute(CachedTrades, NormalizeOrderSymbolBase, NormalizeOrderSymbolQuote, UsdPerQuoteUnit);
+
+    /// <summary>
+    /// USD value of one unit of a (normalized) quote currency, at current rates; 0 when it cannot be valued.
+    /// A crypto quote (ETH/XBT...) is valued at its current USD price. Treating it as $1 — as this used to — made a coin
+    /// bought for 0.05 XBT look like it cost $0.05, so take-profit saw a vast gain and could sell it.
+    /// </summary>
+    public decimal UsdPerQuoteUnit(string quote)
     {
-        var gbpFactor = GetUsdGbpRate() is var r && r > 0 ? 1m / r : 1.27m;
-        var eurFactor = Prices.TryGetValue("EUR/USD", out var eur) && eur.BestKline?.Close > 0 ? eur.BestKline.Close : 1.08m;
-
-        decimal UsdPerUnit(string quote) => quote switch
+        switch (quote.ToUpperInvariant())
         {
-            "GBP" => gbpFactor,
-            "EUR" => eurFactor,
-            _ => 1m, // USD and the USD stablecoins; anything unknown is assumed USD as before
-        };
-
-        _costBasis = CostBasisCalculator.Compute(CachedTrades, NormalizeOrderSymbolBase, NormalizeOrderSymbolQuote, UsdPerUnit);
+            case "USD" or "USDT" or "USDC" or "DAI" or "PYUSD":
+                return 1m;
+            case "GBP":
+                return GetUsdGbpRate() is var r && r > 0 ? 1m / r : 1.27m;
+            case "EUR":
+                return Prices.TryGetValue("EUR/USD", out var eur) && eur.BestKline?.Close > 0 ? eur.BestKline.Close : 1.08m;
+            case "":
+                return 0m;
+            default:
+                return LatestPrice(quote)?.Close is > 0m and var px ? px : 0m;
+        }
     }
 
     /// <summary>

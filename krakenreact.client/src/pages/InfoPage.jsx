@@ -187,7 +187,7 @@ export default function InfoPage({ onSymbolClick, pinnedSet, onPin, onUnpin }) {
       {rowData.length === 0 && (
         <div style={{ color: 'var(--text-muted)', padding: 24, textAlign: 'center' }}>Loading price data...</div>
       )}
-      <OrderDialog isOpen={dialogOpen} onClose={(ok) => { setDialogOpen(false); if (ok) api.get('/prices').then(r => setRowData(r.data)); }}
+      <OrderDialog isOpen={dialogOpen} onClose={(ok) => { setDialogOpen(false); if (ok) api.get('/prices').then(r => setRowData(r.data)).catch(() => {}); /* the next scheduled refresh retries */ }}
         symbol={dialogSymbol} symbols={symbols} />
     </div>
   );

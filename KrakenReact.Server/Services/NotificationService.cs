@@ -39,6 +39,16 @@ public class NotificationService : INotifier
         _logger = logger;
     }
 
+    internal const int MaxTitleLength = 250;
+    internal const int MaxMessageLength = 1024;
+
+    /// <summary>Shortens <paramref name="value"/> to at most <paramref name="max"/> characters, marking the cut with an ellipsis.</summary>
+    internal static string Fit(string? value, int max)
+    {
+        value ??= "";
+        return value.Length <= max ? value : value[..(max - 1)] + "…";
+    }
+
     public async Task<bool> Pushover(string title, string text, string sound = Altairis.Pushover.Client.MessageSound.Falling)
     {
         await LogAlert(title, text, "info");
@@ -56,9 +66,12 @@ public class NotificationService : INotifier
             if (p != null)
             {
                 var client = GetClient(p.appsecret);
-                var message = new Altairis.Pushover.Client.PushoverMessage(p.appkey, text)
+                // Pushover refuses (not truncates) a title over 250 or a message over 1024 characters, so the longest alerts —
+                // a rebalance with many errors, an embedded exception — were the ones that never arrived. The full text is in
+                // the alert log above.
+                var message = new Altairis.Pushover.Client.PushoverMessage(p.appkey, Fit(text, MaxMessageLength))
                 {
-                    Title = title,
+                    Title = Fit(title, MaxTitleLength),
                     Sound = sound
                 };
                 var result = await client.SendMessage(message);

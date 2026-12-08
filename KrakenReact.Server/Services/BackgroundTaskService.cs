@@ -391,6 +391,17 @@ public class BackgroundTaskService : BackgroundService
                                 _logger.LogInformation("[BG] Staking reward for {Asset} not added: sell order {OrderId} is no longer open", asset, orderId);
                                 return;
                             }
+
+                            // A MicroTrade sell or a bracket's take-profit belongs to its position: growing it with unrelated coins
+                            // distorts that trade, and the amend's new order id would leave the position watching a dead order
+                            await using (var db = await _dbFactory.CreateDbContextAsync())
+                            {
+                                if ((await ManagedOrders.LoadIdsAsync(db, CancellationToken.None)).Contains(orderId))
+                                {
+                                    _logger.LogInformation("[BG] Staking reward for {Asset} not added: sell order {OrderId} belongs to a MicroTrade position or bracket", asset, orderId);
+                                    return;
+                                }
+                            }
                             currentQty = current.Quantity;
                             price = current.Price;
 

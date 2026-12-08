@@ -25,8 +25,11 @@ public partial class TradingStateService
         }
 
         // Try all matching symbols (there may be multiple, e.g. XBT/USD and BTC/USD for Bitcoin)
+        // The base-asset match must be USD-quoted: with other base currencies configured, ETH/EUR or ETH/XBT is in
+        // Prices too, and returning its price here would hand back a EUR or BTC figure as ETH's USD price.
         var matchingSymbols = Symbols.Values.Where(a =>
-            normalized == a.AlternateName || normalized == NormalizeAsset(a.BaseAsset) ||
+            normalized == a.AlternateName ||
+            (normalized == NormalizeAsset(a.BaseAsset) && NormalizeAsset(a.QuoteAsset) == "USD") ||
             (a.QuoteAsset == "ZUSD" && (a.BaseAsset == normalized || a.AlternateName == normalized || a.WebsocketName == normalized + "/USD")));
 
         foreach (var symbol in matchingSymbols)
@@ -162,6 +165,26 @@ public partial class TradingStateService
         }
 
         return "";
+    }
+
+    /// <summary>
+    /// Current price of a trading pair in its OWN quote currency ("XBT/USD", "BTC/USD" or "XBTUSD"), or 0 if unknown.
+    /// Callers that price an order for a pair must use this rather than <see cref="LatestPrice"/>, which is the base asset's
+    /// USD price: for ETH/GBP or ETH/EUR that is a different number entirely, and repricing / DCA / distance-to-market were
+    /// all being worked out against it. Falls back to the USD price only when the pair itself is USD-quoted.
+    /// </summary>
+    public decimal PairPrice(string symbol)
+    {
+        if (string.IsNullOrEmpty(symbol)) return 0m;
+        var wsName = symbol.Contains('/')
+            ? symbol
+            : Symbols.Values.FirstOrDefault(s => s.WebsocketName.Replace("/", "").Equals(symbol, StringComparison.OrdinalIgnoreCase))?.WebsocketName ?? symbol;
+        if (Prices.TryGetValue(ResolveSymbolKey(wsName), out var item) && item.BestKline?.Close > 0)
+            return item.BestKline.Close;
+
+        return NormalizeOrderSymbolQuote(symbol) == "USD"
+            ? LatestPrice(NormalizeOrderSymbolBase(symbol))?.Close ?? 0m
+            : 0m;
     }
 
     /// <summary>

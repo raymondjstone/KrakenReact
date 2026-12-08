@@ -771,6 +771,13 @@ public class MicroTradeJob
                         _logger.LogInformation("[MicroTrade] Stop-loss repriced sell for order {Id}: {Note}", order.Id, order.Note);
                         await NotifySafe($"Micro Trade Stop-Loss — {order.Symbol}", order.Note);
                     }
+                    else if (outcome.Unknown)
+                    {
+                        // The repriced sell may exist on Kraken; it is adopted by SellUserRef on a later tick
+                        order.Note = $"Stop-loss: sell cancelled, reprice unconfirmed ({outcome.Error}) — will re-check userref {order.SellUserRef}";
+                        _logger.LogError("[MicroTrade] Stop-loss reprice unconfirmed for order {Id}: {Error}", order.Id, outcome.Error);
+                        await NotifySafe($"Micro Trade Stop-Loss Unconfirmed — {order.Symbol}", order.Note);
+                    }
                     else
                     {
                         order.Note = $"Stop-loss: sell cancelled but reprice failed: {outcome.Error}";
@@ -788,6 +795,24 @@ public class MicroTradeJob
         var info = await _kraken.GetOrderInfoAsync(order.SellOrderId);
         if (info == null) return; // can't verify — retry next tick
         if (info.Status is Kraken.Net.Enums.OrderStatus.Open or Kraken.Net.Enums.OrderStatus.Pending) return;
+
+        // A stop-loss cancels this sell and places a replacement tagged with a new SellUserRef. If that placement
+        // went unconfirmed, SellOrderId still names the cancelled original — look for the replacement before
+        // concluding the position was abandoned, or a live sell on Kraken goes untracked.
+        if (info.Status != Kraken.Net.Enums.OrderStatus.Closed && order.StopLossTriggered && order.SellUserRef is > 0)
+        {
+            var (isChecked, replacement) = await _kraken.FindOrderByUserRefAsync((uint)order.SellUserRef.Value);
+            if (!isChecked) return; // Kraken unreachable — don't guess
+            if (replacement != null && replacement.Side == OrderSide.Sell && replacement.Id != order.SellOrderId)
+            {
+                order.SellOrderId = replacement.Id;
+                if (replacement.Price > 0) order.SellPrice = replacement.Price;
+                if (replacement.Quantity > 0) order.Quantity = replacement.Quantity;
+                order.Note = "Stop-loss sell had been placed but not recorded; adopted from Kraken by userref";
+                _logger.LogInformation("[MicroTrade] Adopted stop-loss sell {SellId} for order {Id}", replacement.Id, order.Id);
+                return;
+            }
+        }
 
         if (info.Status == Kraken.Net.Enums.OrderStatus.Closed && info.QuantityFilled > 0)
         {

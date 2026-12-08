@@ -161,6 +161,20 @@ public class ProtectionJobTests : OrderJobTestBase
             It.IsAny<string?>(), false), Times.Once);
     }
 
+    [Fact]
+    public async Task TakeProfit_UnconfirmedSell_IsAlerted()
+    {
+        State.TakeProfitEnabled = true; State.TakeProfitPct = 15m;
+        Holding("BTC", price: 120m);
+        Gateway.Setup(g => g.PlaceOrderWithRecoveryAsync(It.IsAny<string>(), It.IsAny<OrderSide>(), It.IsAny<OrderType>(),
+                It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<string?>(), It.IsAny<bool>()))
+            .ReturnsAsync(new Placement(false, null, "Request timed out", Unknown: true));
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Notifier.Verify(n => n.Pushover(It.Is<string>(t => t.Contains("Take-Profit UNCONFIRMED")), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+    }
+
     // ── Trailing stop ───────────────────────────────────────────────────────
 
     [Fact]
@@ -229,6 +243,23 @@ public class ProtectionJobTests : OrderJobTestBase
 
         Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync("XBTUSD", OrderSide.Sell, OrderType.Limit, 1m, 120m,
             It.IsAny<string?>(), false), Times.Once);
+    }
+
+    [Fact]
+    public async Task ProfitLadder_UnconfirmedSell_IsAlerted_AndTheRuleIsDisarmedAndSaved()
+    {
+        var rule = await Seed(new ProfitLadderRule { Symbol = "BTC/USD", TriggerPct = 10m, SellPct = 50m, CooldownHours = 24 });
+        Holding("BTC", price: 120m, total: 2m);
+        Gateway.Setup(g => g.PlaceOrderWithRecoveryAsync(It.IsAny<string>(), It.IsAny<OrderSide>(), It.IsAny<OrderType>(),
+                It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<string?>(), It.IsAny<bool>()))
+            .ReturnsAsync(new Placement(false, null, "Request timed out", Unknown: true));
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        Notifier.Verify(n => n.Pushover(It.Is<string>(t => t.Contains("Profit Ladder UNCONFIRMED")), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        await using var db = Factory.CreateDbContext();
+        Assert.NotNull((await db.ProfitLadderRules.AsNoTracking().SingleAsync(r => r.Id == rule.Id)).LastTriggeredAt);
+        Assert.Equal(rule.Id.ToString(), (await db.AppSettings.AsNoTracking().SingleAsync(s => s.Key == StopLossTakeProfitJob.DisarmedRulesKey)).Value);
     }
 
     [Fact]

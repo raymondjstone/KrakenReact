@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import api, { ORDER_TIMEOUT_MS, hasNoResponse, NO_RESPONSE_ORDER_MESSAGE } from '../api/apiClient';
 
+const BUY_FEE_RESERVE = 0.004;
+
 const DEFAULT_PRICE_OFFSETS = [2, 5, 10, 15];
 const DEFAULT_QTY_PERCENTAGES = [5, 10, 20, 25, 50, 75, 100];
 
@@ -174,7 +176,9 @@ export default function OrderDialog({ isOpen, onClose, editOrder, symbol: initia
       const usePrice = enteredPrice > 0 ? enteredPrice : currentPrice;
       if (usePrice <= 0 || effectiveUsdAvailable <= 0) return;
       const usdToSpend = pct >= 100 ? effectiveUsdAvailable : effectiveUsdAvailable * pct / 100;
-      const qty = floorTo(usdToSpend / usePrice);
+      // Kraken takes a buy's fee in the quote currency on top of the cost, so "100%" of the cash was always rejected for
+      // insufficient funds. Leave room for the highest standard fee (0.40% taker).
+      const qty = floorTo(usdToSpend / (usePrice * (1 + BUY_FEE_RESERVE)));
       if (qty > 0) setQuantity(String(qty));
     } else {
       const base = uncoveredQty > 0.0001 ? uncoveredQty : effectiveAvailable;
@@ -242,7 +246,9 @@ export default function OrderDialog({ isOpen, onClose, editOrder, symbol: initia
     try {
       const send = async (confirmPriceDeviation) => {
         if (editOrder) {
-          await api.put('/orders/' + editOrder.id, { price: Number(price), quantity: Number(quantity), confirmPriceDeviation }, { timeout: ORDER_TIMEOUT_MS });
+          const r = await api.put('/orders/' + editOrder.id, { price: Number(price), quantity: Number(quantity), confirmPriceDeviation }, { timeout: ORDER_TIMEOUT_MS });
+          // The amend went through but a position that owns the order couldn't be pointed at its new id: the user must know
+          if (r.data?.warning) window.alert(r.data.warning);
         } else {
           const payload = { symbol: symbol.replace('/', ''), side, price: Number(price), quantity: Number(quantity), confirmPriceDeviation };
           if (bracketEnabled && side === 'Buy') {

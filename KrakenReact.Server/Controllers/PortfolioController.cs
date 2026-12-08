@@ -25,7 +25,7 @@ public class PortfolioController : ControllerBase
         days = Math.Clamp(days, 1, 365);
         var since = DateTime.UtcNow.Date.AddDays(-days);
         var snapshots = await _db.PortfolioSnapshots
-            .Where(s => s.Date >= since)
+            .Where(s => s.Date >= since && s.TotalUsd > 0)   // a 0 is a missing reading (from before the job skipped them), not a wipe-out
             .OrderBy(s => s.Date)
             .Select(s => new { date = s.Date, totalUsd = s.TotalUsd, totalGbp = s.TotalGbp })
             .ToListAsync();
@@ -39,7 +39,7 @@ public class PortfolioController : ControllerBase
         days = Math.Clamp(days, 14, 730);
         var since = DateTime.UtcNow.Date.AddDays(-days);
         var snapshots = await _db.PortfolioSnapshots
-            .Where(s => s.Date >= since)
+            .Where(s => s.Date >= since && s.TotalUsd > 0)   // a 0 is a missing reading (from before the job skipped them), not a wipe-out
             .OrderBy(s => s.Date)
             .Select(s => new { s.Date, s.TotalUsd })
             .ToListAsync();
@@ -66,7 +66,7 @@ public class PortfolioController : ControllerBase
         days = Math.Clamp(days, 1, 365);
         var since = DateTime.UtcNow.Date.AddDays(-days);
         var snapshots = await _db.PortfolioSnapshots
-            .Where(s => s.Date >= since)
+            .Where(s => s.Date >= since && s.TotalUsd > 0)   // a 0 is a missing reading (from before the job skipped them), not a wipe-out
             .OrderBy(s => s.Date)
             .Select(s => new { s.Date, s.TotalUsd })
             .ToListAsync();
@@ -89,8 +89,14 @@ public class PortfolioController : ControllerBase
     [HttpPost("snapshot")]
     public async Task<IActionResult> TakeSnapshot()
     {
+        // The same guards as the nightly job: a value read with the feed down (stale) or before balances load (0) would replace a good
+        // snapshot, and the drawdown alert and metrics would read it as a real move
+        if (!_state.IsPriceFeedAlive())
+            return BadRequest(new { message = "The live price feed is not delivering, so the portfolio value is unknown — try again once prices are live." });
         var totalUsd = _state.Balances.Values.Sum(b => b.LatestValue);
         var totalGbp = _state.Balances.Values.Sum(b => b.LatestValueGbp);
+        if (totalUsd <= 0)
+            return BadRequest(new { message = "The portfolio value is zero (balances not loaded yet?) — not recorded." });
         var today = DateTime.UtcNow.Date;
 
         var existing = await _db.PortfolioSnapshots.FindAsync(today);

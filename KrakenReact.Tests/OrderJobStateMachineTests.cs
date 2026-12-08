@@ -83,6 +83,19 @@ public class ScheduledOrderJobTests : OrderJobTestBase
     }
 
     [Fact]
+    public async Task PostOnlyRejection_IsExplainedInPlainWords()
+    {
+        var order = await Seed(Due());
+        GatewayReturns(new Placement(false, null, "EOrder:Post only order"));
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        var saved = await Reload(order.Id);
+        Assert.Equal("Failed", saved.Status);
+        Assert.Contains("moved through", saved.ErrorMessage);
+    }
+
+    [Fact]
     public async Task DefiniteRejection_MarksFailedWithReason()
     {
         var order = await Seed(Due());

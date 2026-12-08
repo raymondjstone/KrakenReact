@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { AgGridReact } from 'ag-grid-react';
 import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
-import api, { ORDER_TIMEOUT_MS, hasNoResponse, NO_RESPONSE_ORDER_MESSAGE } from '../api/apiClient';
+import api, { ORDER_TIMEOUT_MS, hasNoResponse, NO_RESPONSE_ORDER_MESSAGE, errorMessage } from '../api/apiClient';
 import { getConnection } from '../api/signalRService';
 import { formatPrice, colorForValue } from '../utils/formatters';
 import OrderDialog from '../components/OrderDialog';
@@ -40,7 +40,7 @@ export default function OrdersPage() {
 
   const handleCancel = useCallback(async (order) => {
     if (!confirm(`Cancel ${order.side} ${order.symbol} @${order.price} x${order.quantity}?`)) return;
-    try { await api.delete(`/orders/${order.id}`); loadOrders(); } catch { alert('Failed to cancel'); }
+    try { await api.delete(`/orders/${order.id}`); loadOrders(); } catch (e) { alert(errorMessage(e, 'Failed to cancel')); }
   }, [loadOrders]);
 
   const toggleGroup = useCallback((key) => setExpanded(prev => ({ ...prev, [key]: !prev[key] })), []);
@@ -194,10 +194,16 @@ function OrderLadderDialog({ symbols, onClose }) {
         endPrice: parseFloat(endPrice),
         count,
       }, { timeout: ORDER_TIMEOUT_MS * 3 });   // places several orders one after another
-      setStatus(r.data.message || 'Placed');
-      setTimeout(onClose, 2000);
+      const errs = r.data.errors || [];
+      if (errs.length) {
+        // Some orders failed: keep the dialog open with the reasons (it used to close after 2s, hiding which ones)
+        setStatus(`${r.data.message} — ${errs.join('; ')}`);
+      } else {
+        setStatus(r.data.message || 'Placed');
+        setTimeout(onClose, 2000);
+      }
     } catch (err) {
-      setStatus(hasNoResponse(err) ? NO_RESPONSE_ORDER_MESSAGE : (err.response?.data?.error || 'Error placing ladder'));
+      setStatus(hasNoResponse(err) ? NO_RESPONSE_ORDER_MESSAGE : (errorMessage(err, 'Error placing ladder')));
     } finally {
       setPlacing(false);
     }

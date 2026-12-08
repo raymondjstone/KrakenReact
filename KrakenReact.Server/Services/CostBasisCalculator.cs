@@ -25,7 +25,7 @@ public static class CostBasisCalculator
         IEnumerable<KrakenUserTrade> trades,
         Func<string, string> baseAssetOf,
         Func<string, string> quoteAssetOf,
-        Func<string, decimal> usdPerUnit)
+        Func<string, decimal> usdPerUnit) // returns 0 when the quote currency cannot be valued
     {
         // Symbol parsing scans the symbol table, so do it once per distinct symbol rather than once per trade
         var baseCache = new Dictionary<string, string>();
@@ -48,6 +48,7 @@ public static class CostBasisCalculator
         foreach (var (asset, list) in byAsset)
         {
             decimal qty = 0m, cost = 0m, fees = 0m;
+            var unpriced = false;
             foreach (var t in list.OrderBy(x => x.Timestamp))
             {
                 var symbol = t.Symbol ?? "";
@@ -55,10 +56,12 @@ public static class CostBasisCalculator
                     quoteCache[symbol] = rate = usdPerUnit(quoteAssetOf(symbol));
 
                 var tradeCost = (t.QuoteQuantity > 0m ? t.QuoteQuantity : t.Price * t.Quantity) * rate;
-                fees += t.Fee * rate;
+                if (rate > 0m) fees += t.Fee * rate;
 
                 if (t.Side == OrderSide.Buy)
                 {
+                    // A buy paid in a currency with no USD value makes the whole pool's cost unknowable
+                    if (rate <= 0m) { unpriced = true; break; }
                     qty += t.Quantity;
                     cost += tradeCost;
                 }
@@ -69,7 +72,8 @@ public static class CostBasisCalculator
                     qty -= take;
                 }
             }
-            results[asset] = new CostBasisResult(qty, cost, fees);
+            // No result rather than a wrong one: the protection jobs skip assets without a cost basis
+            if (!unpriced) results[asset] = new CostBasisResult(qty, cost, fees);
         }
         return results;
     }

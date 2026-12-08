@@ -114,4 +114,50 @@ public class CostBasisTests
         Assert.Null(usd.TotalCostBasis);
         Assert.Null(unknown.TotalCostBasis); // a stale value is cleared, not left behind
     }
+
+    private static TradingStateService NewState() =>
+        new(new DelistedPriceService(new Moq.Mock<Microsoft.Extensions.Logging.ILogger<DelistedPriceService>>().Object));
+
+    private static void SetPrice(TradingStateService state, string pair, string baseAsset, decimal close)
+    {
+        state.Symbols[pair] = new KrakenSymbol { WebsocketName = pair, BaseAsset = baseAsset, QuoteAsset = "ZUSD" };
+        var item = new PriceDataItem { Symbol = pair };
+        item.AddKline(new KrakenReact.Server.Models.DerivedKline { Asset = pair, Close = close, OpenTime = DateTime.UtcNow });
+        state.Prices[pair] = item;
+    }
+
+    [Fact]
+    public void CryptoQuotedBuy_IsValuedAtTheQuotesUsdPrice_NotAtOneDollar()
+    {
+        // 1 ETH bought for 0.05 XBT with XBT at 60,000: cost is $3,000, not $0.05 (which read as a vast gain to take-profit)
+        var state = NewState();
+        SetPrice(state, "XBT/USD", "XXBT", 60_000m);
+        state.SetCachedTrades(new[] { Trade(0, OrderSide.Buy, 1m, 0.05m, symbol: "ETH/XBT") });
+
+        Assert.Equal(3_000m, state.CostBasis["ETH"].AverageCostUsd);
+    }
+
+    [Fact]
+    public void BuyInAnUnpricedQuote_LeavesTheAssetWithNoBasis_RatherThanAWrongOne()
+    {
+        var state = NewState(); // no XBT price known
+        state.SetCachedTrades(new[]
+        {
+            Trade(0, OrderSide.Buy, 1m, 2_000m, symbol: "ETH/USD"),
+            Trade(1, OrderSide.Buy, 1m, 0.05m, symbol: "ETH/XBT"),
+        });
+
+        Assert.False(state.CostBasis.ContainsKey("ETH"));
+        var bal = new BalanceDto { Asset = "ETH", Total = 2m, LatestValue = 6_000m };
+        state.ApplyCostBasis(bal);
+        Assert.Null(bal.TotalCostBasis); // the protection jobs skip an asset without a basis
+    }
+
+    [Fact]
+    public void StablecoinQuotes_CountAsDollars()
+    {
+        var state = NewState();
+        state.SetCachedTrades(new[] { Trade(0, OrderSide.Buy, 1m, 2_000m, symbol: "ETH/USDT") });
+        Assert.Equal(2_000m, state.CostBasis["ETH"].AverageCostUsd);
+    }
 }

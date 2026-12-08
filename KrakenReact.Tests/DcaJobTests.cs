@@ -204,4 +204,31 @@ public class DcaJobTests : OrderJobTestBase
         Assert.Null(ex); // a throw here would make Hangfire treat the run as failed
         Assert.Contains("connection reset", (await Reload(rule.Id)).LastRunResult);
     }
+
+    [Fact]
+    public async Task OverlappingRunsOfOneRule_PlaceASingleOrder()
+    {
+        var rule = await Rule();
+        var release = new TaskCompletionSource<Placement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Gateway.Setup(g => g.PlaceOrderWithRecoveryAsync(It.IsAny<string>(), It.IsAny<OrderSide>(), It.IsAny<OrderType>(),
+                It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<string?>(), It.IsAny<bool>()))
+            .Returns(() => { entered.TrySetResult(); return release.Task; });
+
+        var scheduled = NewJob().ExecuteAsync(rule.Id, CancellationToken.None);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10)); // first run is talking to the exchange
+        await NewJob().ExecuteAsync(rule.Id, CancellationToken.None); // manual trigger meanwhile: skipped
+        release.SetResult(new Placement(true, "O1", null));
+        await scheduled;
+
+        Gateway.Verify(g => g.PlaceOrderWithRecoveryAsync(It.IsAny<string>(), It.IsAny<OrderSide>(), It.IsAny<OrderType>(),
+            It.IsAny<decimal>(), It.IsAny<decimal>(), It.IsAny<string?>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("XBT/USD", 0.002, 50000, "100.00 USD")]
+    [InlineData("ADA/GBP", 300, 0.3125, "93.75 GBP")] // ATR sizing: cost differs from the rule's amount
+    [InlineData("ETH/ZEUR", 0.5, 2000, "1000.00 EUR")]
+    public void OrderCostText_IsTheRealCostInTheQuoteCurrency(string symbol, double qty, double price, string expected) =>
+        Assert.Equal(expected, DcaJob.OrderCostText(symbol, (decimal)qty, (decimal)price));
 }

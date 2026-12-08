@@ -182,6 +182,21 @@ public class MicroTradeController : ControllerBase
             var cancelled = await _kraken.CancelOrderAsync(openOrderId);
             if (!cancelled)
                 return StatusCode(502, new { message = "Kraken did not confirm the cancellation (the order may already have filled or been cancelled). The record was left unchanged — it will update on the next check." });
+
+            // A buy may have partly filled before the cancel. Marking it Cancelled would strand those coins with no sell;
+            // left as Buying, the monitor sells exactly what was filled (it already handles a cancelled, part-filled buy).
+            if (order.Status == "Buying")
+            {
+                var info = await _kraken.GetOrderInfoAsync(openOrderId);
+                if (info == null || info.QuantityFilled > 0)
+                {
+                    order.Note = info == null
+                        ? "Buy cancelled on Kraken; any partial fill will be sold at the target on the next check"
+                        : $"Buy cancelled after {info.QuantityFilled} filled — a sell for that amount is placed on the next check";
+                    await _db.SaveChangesAsync();
+                    return Ok(order);
+                }
+            }
         }
 
         order.Status = "Cancelled";

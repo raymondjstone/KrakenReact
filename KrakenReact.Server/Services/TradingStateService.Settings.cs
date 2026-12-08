@@ -313,6 +313,7 @@ public partial class TradingStateService
             ["MinuteCandleLookbackMonths"] = ("5", "Collect minute candles for pairs traded within this many months (1 to 120)"),
             ["MinuteCandleRetentionDays"] = ("400", "How long to keep one-minute candles before pruning (7 to 3650 days)"),
             ["MinuteCandleIntervalMinutes"] = ("10", "How often (minutes) the minute-candle collector runs (5 to 240; must stay well under 12 hours or history is lost)"),
+            ["PriceSnapshotsEnabled"] = ("false", "Store every pair's price every 5 minutes (kept 26 hours). Nothing in the app reads these, so it is off unless you need the raw data"),
             ["DryRunJobs"] = ("false", "Dry-run mode: scheduled jobs simulate orders and send Pushover notifications instead of placing real orders"),
             ["TrailingStopEnabled"] = ("false", "Enable trailing stop-loss: sell when price falls TrailingStopPct% from its peak since position open"),
             ["TrailingStopPct"] = ("5", "Trailing stop-loss percentage drop from high (0.5–50)"),

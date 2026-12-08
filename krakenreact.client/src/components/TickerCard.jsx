@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatPrice } from '../utils/formatters';
+import { reportError, errorMessage } from '../api/apiClient';
 
 export default function TickerCard({ data, selected, onClick, onRemove, onOrder, onPredict, tempPinned }) {
   const [predicting, setPredicting] = useState(false);
@@ -9,7 +10,10 @@ export default function TickerCard({ data, selected, onClick, onRemove, onOrder,
   const handlePredict = (e) => {
     e.stopPropagation();
     setPredicting(true);
-    onPredict(data.symbol).finally(() => setPredicting(false));
+    // Without a catch a failed request was an unhandled rejection and the button just stopped spinning
+    Promise.resolve(onPredict(data.symbol))
+      .catch(err => reportError(errorMessage(err, `Could not start a prediction for ${data.symbol}`)))
+      .finally(() => setPredicting(false));
   };
 
   return (

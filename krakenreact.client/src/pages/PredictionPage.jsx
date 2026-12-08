@@ -404,31 +404,48 @@ function PredictionCard({ result, onSymbolClick, onRefreshDone, onDelete }) {
     }
   }, [result.computedAt, refreshing]);
 
-  useEffect(() => () => clearInterval(pollRef.current), []);
+  // Multi-TF poll and its give-up timer live in refs so leaving the page stops them (they used to run on for 5 minutes)
+  const multiTfPollRef = useRef(null);
+  const multiTfTimeoutRef = useRef(null);
+  const stopMultiTfPoll = useCallback(() => {
+    clearInterval(multiTfPollRef.current); multiTfPollRef.current = null;
+    clearTimeout(multiTfTimeoutRef.current); multiTfTimeoutRef.current = null;
+  }, []);
+
+  useEffect(() => () => { clearInterval(pollRef.current); stopMultiTfPoll(); }, [stopMultiTfPoll]);
 
   const handleMultiTf = async (e) => {
     e.stopPropagation();
     // Fetch existing data first
+    let existing = [];
     try {
       const r = await api.get(`/predictions/multitf/${encodeURIComponent(result.symbol)}`);
-      setMultiTfData(r.data || []);
+      existing = r.data || [];
+      setMultiTfData(existing);
       setShowMultiTf(true);
     } catch { /* fall through to the background refresh below */ }
     // Trigger background job to refresh
     if (!multiTfRunning) {
       setMultiTfRunning(true);
+      const before = existing.reduce((max, row) => Math.max(max, Date.parse(row.computedAt) || 0), 0);
       api.post(`/predictions/multitf/${encodeURIComponent(result.symbol)}/trigger`)
         .then(() => {
-          // Poll for updated data
-          const poll = setInterval(async () => {
+          stopMultiTfPoll();
+          // Poll until every timeframe has been recomputed since the trigger, or give up after 5 minutes
+          multiTfPollRef.current = setInterval(async () => {
             try {
               const r = await api.get(`/predictions/multitf/${encodeURIComponent(result.symbol)}`);
-              if (r.data?.length > 0) { setMultiTfData(r.data); }
+              const rows = r.data || [];
+              if (rows.length > 0) setMultiTfData(rows);
+              if (rows.length >= Math.max(existing.length, 1) && rows.every(row => (Date.parse(row.computedAt) || 0) > before)) {
+                stopMultiTfPoll();
+                setMultiTfRunning(false);
+              }
             } catch { /* transient — next poll retries */ }
           }, 5000);
-          setTimeout(() => { clearInterval(poll); setMultiTfRunning(false); }, 300000);
+          multiTfTimeoutRef.current = setTimeout(() => { stopMultiTfPoll(); setMultiTfRunning(false); }, 300000);
         })
-        .catch(() => setMultiTfRunning(false));
+        .catch(err => { setMultiTfRunning(false); reportError(errorMessage(err, 'Could not start the multi-timeframe prediction')); });
     }
   };
 

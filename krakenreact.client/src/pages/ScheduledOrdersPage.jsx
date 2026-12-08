@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 
 const EMPTY_FORM = {
   symbol: '', side: 'Buy', price: '', quantity: '', scheduledAt: '', note: '',
@@ -80,7 +80,7 @@ export default function ScheduledOrdersPage() {
       setForm(null);
       flash('Saved');
     } catch (err) {
-      flash(err.response?.data?.message || 'Save failed');
+      flash(errorMessage(err, 'Save failed'));
     } finally {
       setSaving(false);
     }
@@ -89,13 +89,13 @@ export default function ScheduledOrdersPage() {
   const handleCancel = async (id) => {
     if (!window.confirm('Cancel this scheduled order?')) return;
     try { await api.post(`/scheduledorders/${id}/cancel`); load(); flash('Cancelled'); }
-    catch { flash('Cancel failed'); }
+    catch (e) { flash(errorMessage(e, 'Cancel failed')); }
   };
 
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this order?')) return;
     try { await api.delete(`/scheduledorders/${id}`); load(); flash('Deleted'); }
-    catch { flash('Delete failed'); }
+    catch (e) { flash(errorMessage(e, 'Delete failed')); }
   };
 
   const handleTwapSave = async () => {
@@ -123,7 +123,7 @@ export default function ScheduledOrdersPage() {
       setTwapForm(null);
       flash(r.data?.message || 'TWAP orders created');
     } catch (err) {
-      flash(err.response?.data?.message || err.response?.data || 'TWAP creation failed');
+      flash(errorMessage(err, 'TWAP creation failed'));
     } finally {
       setSaving(false);
     }

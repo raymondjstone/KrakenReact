@@ -8,7 +8,10 @@ const STORAGE_KEY = 'kraken_rebalance_targets';
 function loadTargets() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [{ asset: 'BTC', pct: 40 }, { asset: 'ETH', pct: 30 }, { asset: 'USD', pct: 30 }];
+    if (!raw) return [{ asset: 'BTC', pct: 40 }, { asset: 'ETH', pct: 30 }, { asset: 'USD', pct: 30 }];
+    // Parseable but not a list of targets (e.g. "null") would crash the page on targets.filter
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(t => t && typeof t.asset === 'string') : [];
   } catch { return []; }
 }
 
@@ -62,7 +65,7 @@ export default function RebalancePage() {
       setResult(r.data);
       saveTargets(targets);
     } catch (e) {
-      setError(e.response?.data || 'Failed to calculate');
+      setError(errorMessage(e, 'Failed to calculate')); // always a string: an error object here would crash the render
     } finally {
       setLoading(false);
     }
@@ -204,7 +207,7 @@ export default function RebalancePage() {
                   placeholder="BTC:40,ETH:30,USD:30" style={{ ...inputStyle, width: '100%', boxSizing: 'border-box' }} />
               </div>
               <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>Cron expression</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }} title="Standard 5-field cron. Times are local server time.">Cron expression (local time)</div>
                 <input value={schedForm.cronExpression} onChange={e => setSchedForm(f => ({ ...f, cronExpression: e.target.value }))}
                   placeholder="0 9 * * 1" style={{ ...inputStyle, width: 140 }} />
               </div>
@@ -237,7 +240,7 @@ export default function RebalancePage() {
                   ? api.put(`/rebalanceschedules/${schedEditId}`, schedForm)
                   : api.post('/rebalanceschedules', schedForm);
                 req.then(() => { loadSchedules(); setShowSchedForm(false); setSchedEditId(null); flashSched(schedEditId ? 'Schedule updated' : 'Schedule created'); })
-                  .catch(() => flashSched('Error saving schedule'));
+                  .catch(e => flashSched(errorMessage(e, 'Error saving schedule'))); // the server says why (bad cron, targets over 100%...)
               }} style={{ padding: '6px 16px', background: 'var(--green)', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>
                 {schedEditId ? 'Update' : 'Create'}
               </button>
@@ -277,7 +280,7 @@ export default function RebalancePage() {
                   <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>
                     <button onClick={() => { setSchedEditId(s.id); setSchedForm({ targets: s.targets, cronExpression: s.cronExpression, driftMinPct: s.driftMinPct, autoExecute: s.autoExecute, note: s.note || '', active: s.active }); setShowSchedForm(true); }}
                       style={{ background: 'none', border: 'none', color: 'var(--blue)', cursor: 'pointer', fontSize: 13, padding: '0 8px 0 0' }}>Edit</button>
-                    <button onClick={() => { api.post(`/rebalanceschedules/${s.id}/trigger`).then(() => flashSched('Triggered')).catch(() => flashSched('Error')); }}
+                    <button onClick={() => { api.post(`/rebalanceschedules/${s.id}/trigger`).then(() => flashSched('Triggered')).catch(e => flashSched(errorMessage(e, 'Error'))); }}
                       style={{ background: 'none', border: 'none', color: 'var(--yellow)', cursor: 'pointer', fontSize: 13, padding: '0 8px 0 0' }}>Run</button>
                     <button onClick={() => { if (confirm('Delete schedule?')) api.delete(`/rebalanceschedules/${s.id}`).then(loadSchedules).catch(e => reportError(errorMessage(e, "Could not delete the schedule"))); }}
                       style={{ background: 'none', border: 'none', color: 'var(--red)', cursor: 'pointer', fontSize: 13, padding: 0 }}>Delete</button>

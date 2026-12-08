@@ -19,6 +19,14 @@ public class LedgerController : ControllerBase
         _state = state;
     }
 
+    /// <summary>The fee as a percentage of the amount the entry moved. (This used to divide by the account's balance after
+    /// the entry, so a 0.26% fee on a small trade out of a large holding showed as 0.00%.)</summary>
+    internal static decimal FeePct(decimal quantity, decimal fee)
+    {
+        var gross = Math.Abs(quantity) + fee;
+        return gross == 0 || fee <= 0 ? 0 : Math.Round(fee / gross * 100, 2);
+    }
+
     [HttpGet]
     public async Task<ActionResult<List<LedgerDto>>> GetAll()
     {
@@ -28,7 +36,7 @@ public class LedgerController : ControllerBase
             Id = l.Id, ReferenceId = l.ReferenceId, Timestamp = l.Timestamp,
             Type = l.Type.ToString(), SubType = l.SubType, Asset = l.Asset,
             Quantity = l.Quantity, Fee = l.Fee, BalanceAfter = l.BalanceAfter,
-            FeePercentage = l.BalanceAfter == 0 ? 0 : Math.Round(l.Fee / (l.BalanceAfter + l.Fee) * 100, 2),
+            FeePercentage = FeePct(l.Quantity, l.Fee),
             AssetClass = l.AssetClass
         }).ToList());
     }

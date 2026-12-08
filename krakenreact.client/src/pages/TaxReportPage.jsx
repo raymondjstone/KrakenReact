@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import api from '../api/apiClient';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import api, { errorMessage } from '../api/apiClient';
 
 const RULE_LABEL = {
   SameDay: 'Same day',
@@ -85,8 +85,12 @@ export default function TaxReportPage() {
     return () => { disposed = true; };
   }, []);
 
+  // Each build re-matches the whole trade history, so requests overlap when the year or figures change quickly; only the
+  // newest one's answer is shown. The server explains a refusal in `message`, which was never read (only `error` was).
+  const requestSeq = useRef(0);
   const load = useCallback(() => {
     if (startYear == null) return;
+    const seq = ++requestSeq.current;
     setLoading(true);
     const query = new URLSearchParams({
       year: String(startYear),
@@ -95,10 +99,11 @@ export default function TaxReportPage() {
       scottishRates: String(scottish),
     });
     api.get(`/tax/report?${query}`)
-      .then(r => { setReport(r.data); setError(''); setLoading(false); })
+      .then(r => { if (seq !== requestSeq.current) return; setReport(r.data); setError(''); setLoading(false); })
       .catch(e => {
+        if (seq !== requestSeq.current) return;
         setReport(null);
-        setError(e.response?.data?.error || 'Could not build the report');
+        setError(errorMessage(e, 'Could not build the report'));
         setLoading(false);
       });
   }, [startYear, income, losses, scottish]);

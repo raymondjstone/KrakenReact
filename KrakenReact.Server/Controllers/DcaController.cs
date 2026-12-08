@@ -100,7 +100,9 @@ public class DcaController : ControllerBase
     {
         var jobId = $"dca-{rule.Id}";
         if (rule.Active)
-            _jobs.AddOrUpdate<DcaJob>(jobId, j => j.ExecuteAsync(rule.Id, CancellationToken.None), rule.CronExpression);
+            // Local time: the DCA page tells the user schedule times are local server time (Hangfire defaults to UTC)
+            _jobs.AddOrUpdate<DcaJob>(jobId, j => j.ExecuteAsync(rule.Id, CancellationToken.None), rule.CronExpression,
+                new RecurringJobOptions { TimeZone = TimeZoneInfo.Local });
         else
             _jobs.RemoveIfExists(jobId);
     }

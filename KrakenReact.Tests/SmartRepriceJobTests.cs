@@ -68,6 +68,38 @@ public class SmartRepriceJobTests : OrderJobTestBase
     }
 
     [Fact]
+    public async Task AnOrderOwnedByAMicroTradePosition_IsLeftAlone()
+    {
+        await Rule(r => { r.RepriceBuys = false; r.RepriceSells = true; });
+        Open("S1", "Sell", 55_000m);           // 10% above market, but it is a MicroTrade profit target
+        await Seed(new MicroTradeOrder { Symbol = "XBT/USD", Status = "Selling", BuyOrderId = "B1", SellOrderId = "S1", CreatedAt = DateTime.UtcNow });
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        NothingCancelledOrPlaced();
+    }
+
+    [Fact]
+    public async Task AGbpPair_IsRepricedAgainstItsOwnGbpPrice_NotTheUsdPrice()
+    {
+        State.Symbols["XBT/GBP"] = new KrakenSymbol { WebsocketName = "XBT/GBP", BaseAsset = "XBT", QuoteAsset = "ZGBP", PriceDecimals = 1, LotDecimals = 8 };
+        var gbp = new PriceDataItem { Symbol = "XBT/GBP" };
+        gbp.TickerData = new TickerDataItem { LastTradePrice = 40_000m };
+        State.Prices["XBT/GBP"] = gbp;
+        await Rule(r => r.Symbol = "XBT/GBP");
+        State.Orders["G1"] = new OrderDto
+        {
+            Id = "G1", Symbol = "XBTGBP", Side = "Buy", Status = "Open", Type = "Limit", Price = 39_900m, Quantity = 0.1m,
+            CreateTime = DateTime.UtcNow.AddMinutes(-60),
+        };
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        // 0.25% under a £40,000 market: in range. Against the $50,000 USD price it looked 20% off and was repriced to ~$49,950.
+        NothingCancelledOrPlaced();
+    }
+
+    [Fact]
     public async Task ABuyWellBelowTheMarket_IsCancelledAndReplacedNearIt_KeepingItsSpend()
     {
         await Rule();

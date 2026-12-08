@@ -94,7 +94,9 @@ public class RebalanceScheduleController : ControllerBase
     {
         var jobId = $"rebal-{s.Id}";
         if (s.Active)
-            _jobs.AddOrUpdate<RebalanceJob>(jobId, j => j.ExecuteAsync(s.Id, CancellationToken.None), s.CronExpression);
+            // Local time, like the DCA schedules and the startup restore in Program.cs (Hangfire defaults to UTC)
+            _jobs.AddOrUpdate<RebalanceJob>(jobId, j => j.ExecuteAsync(s.Id, CancellationToken.None), s.CronExpression,
+                new RecurringJobOptions { TimeZone = TimeZoneInfo.Local });
         else
             _jobs.RemoveIfExists(jobId);
     }

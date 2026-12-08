@@ -34,6 +34,22 @@ public class KrakenDbContext : DbContext
 
     public KrakenDbContext(DbContextOptions<KrakenDbContext> options) : base(options) { }
 
+    /// <summary>
+    /// Every DateTime the app stores is UTC, but SQL Server's datetime2 keeps no zone, so values came back with Kind
+    /// Unspecified and were serialised without a "Z". Browsers read those as LOCAL time: during BST every time shown was an
+    /// hour out, and editing a scheduled order moved it an hour per save. Reading them back as UTC fixes both.
+    /// </summary>
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcReadConverter>();
+        configurationBuilder.Properties<DateTime?>().HaveConversion<UtcReadConverter>();
+    }
+
+    internal sealed class UtcReadConverter : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>
+    {
+        public UtcReadConverter() : base(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc)) { }
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<EFAppCreds>(entity =>

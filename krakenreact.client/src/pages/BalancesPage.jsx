@@ -1,7 +1,7 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { AgGridReact } from 'ag-grid-react';
 import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
-import api from '../api/apiClient';
+import api, { errorMessage, ORDER_TIMEOUT_MS, hasNoResponse, NO_RESPONSE_ORDER_MESSAGE } from '../api/apiClient';
 import { getConnection } from '../api/signalRService';
 import { useTheme } from '../context/ThemeContext';
 import OrderDialog from '../components/OrderDialog';
@@ -14,6 +14,10 @@ const FIAT_ASSETS = new Set(['USD', 'USDT', 'USDC', 'GBP', 'EUR', 'CAD', 'AUD', 
 
 export default function BalancesPage({ hideAlmostZeroBalances }) {
   const [rowData, setRowData] = useState([]);
+  // The grid's column definitions are memoised, so their button handlers are from an early render; they read the rows
+  // through this ref, or the order dialog was handed the USD balance as it stood then (usually none)
+  const rowDataRef = useRef(rowData);
+  useEffect(() => { rowDataRef.current = rowData; }, [rowData]);
   const [total, setTotal] = useState(0);
   const [totalGbp, setTotalGbp] = useState(0);
   const [symbols, setSymbols] = useState([]);
@@ -71,7 +75,7 @@ export default function BalancesPage({ hideAlmostZeroBalances }) {
   }, []);
 
   const openBalanceOrder = (balanceRow) => {
-    const usdBal = rowData.find(b => b.asset === 'USD');
+    const usdBal = rowDataRef.current.find(b => b.asset === 'USD');
     setOrderBalanceCtx({
       symbol: balanceRow.asset + 'USD',
       price: balanceRow.latestPrice || 0,
@@ -107,14 +111,22 @@ export default function BalancesPage({ hideAlmostZeroBalances }) {
     setShowHistory(v => !v);
   };
 
+  // Assets with a close in flight: a second click while the first market sell is still being sent would sell twice
+  const closingRef = useRef(new Set());
   const handleClosePosition = async (balance) => {
+    if (closingRef.current.has(balance.asset)) return;
     if (!confirm(`Market-sell ALL ${balance.available.toFixed(4)} ${balance.asset} at current price? This cannot be undone.`)) return;
+    closingRef.current.add(balance.asset);
     try {
-      const r = await api.post(`/orders/close/${encodeURIComponent(balance.asset)}`);
+      // A market order placed with recovery can take over a minute to confirm; the default 30 s gave up first and said
+      // "failed" about an order that had usually gone through
+      const r = await api.post(`/orders/close/${encodeURIComponent(balance.asset)}`, null, { timeout: ORDER_TIMEOUT_MS });
       alert(r.data.message || 'Close order placed');
       loadOrders();
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to place close order');
+      alert(hasNoResponse(err) ? NO_RESPONSE_ORDER_MESSAGE : errorMessage(err, 'Failed to place close order'));
+    } finally {
+      closingRef.current.delete(balance.asset);
     }
   };
 

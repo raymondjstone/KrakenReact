@@ -77,6 +77,23 @@ public class DcaJob
     [AutomaticRetry(Attempts = 0)]
     public async Task ExecuteAsync(int ruleId, CancellationToken ct)
     {
+        // One run per rule at a time: the scheduled run and a manual "trigger" could otherwise overlap and both buy.
+        // Per rule rather than Hangfire's DisableConcurrentExecution, which locks the whole method and would make one
+        // of two different rules scheduled for the same minute wait — and fail on its timeout.
+        var gate = RuleLocks.GetOrAdd(ruleId, _ => new SemaphoreSlim(1, 1));
+        if (!await gate.WaitAsync(TimeSpan.Zero, ct))
+        {
+            _logger.LogWarning("[DCA] Rule {Id} skipped — a run for it is already in progress", ruleId);
+            return;
+        }
+        try { await RunAsync(ruleId, ct); }
+        finally { gate.Release(); }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> RuleLocks = new();
+
+    private async Task RunAsync(int ruleId, CancellationToken ct)
+    {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var rule = await db.DcaRules.FindAsync([ruleId], ct);
         if (rule == null || !rule.Active) return;
@@ -95,8 +112,9 @@ public class DcaJob
 
         try
         {
-            var latestKline = _state.LatestPrice(rule.Symbol.Split('/')[0]);
-            if (latestKline == null || latestKline.Close <= 0)
+            // The pair's own price: a DCA into SOL/GBP must be priced in pounds, not at SOL's USD price
+            var marketPrice = _state.PairPrice(rule.Symbol);
+            if (marketPrice <= 0)
             {
                 rule.LastRunResult = "No price available";
                 rule.LastRunAt = DateTime.UtcNow;
@@ -107,7 +125,7 @@ public class DcaJob
             // Price uses the pair's own precision (a fixed 2 decimals mispriced anything under a few dollars);
             // quantity is floored so the buy can never exceed the configured amount.
             var pairMeta = _state.Symbols.Values.FirstOrDefault(s => s.WebsocketName.Equals(rule.Symbol, StringComparison.OrdinalIgnoreCase));
-            var price = Math.Round(latestKline.Close * 1.002m, pairMeta?.PriceDecimals > 0 ? pairMeta.PriceDecimals : 8);
+            var price = Math.Round(marketPrice * 1.002m, pairMeta?.PriceDecimals > 0 ? pairMeta.PriceDecimals : 8);
             var lotDecimals = pairMeta?.LotDecimals > 0 ? pairMeta.LotDecimals : 8;
             var qty = KrakenReact.Server.Utils.DecimalMath.FloorToDecimals(rule.AmountUsd / price, lotDecimals);
 
@@ -201,9 +219,9 @@ public class DcaJob
 
             if (_state.DryRunJobs)
             {
-                rule.LastRunResult = $"DRY RUN — would buy {qty} @ {price} (${rule.AmountUsd})";
+                rule.LastRunResult = $"DRY RUN — would buy {qty} @ {price} ({OrderCostText(rule.Symbol, qty, price)})";
                 _logger.LogInformation("[DCA] DRY RUN — would place buy: {Symbol} {Qty} @ {Price}", rule.Symbol, qty, price);
-                await _notify.Pushover($"DRY RUN — DCA {rule.Symbol}", $"Would buy {qty} {rule.Symbol.Split('/')[0]} @ {price:F2} USD (${rule.AmountUsd:F2} DCA)");
+                await _notify.Pushover($"DRY RUN — DCA {rule.Symbol}", $"Would buy {qty} {rule.Symbol.Split('/')[0]} @ {price} ({OrderCostText(rule.Symbol, qty, price)})");
                 rule.LastRunAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
                 return;
@@ -216,7 +234,7 @@ public class DcaJob
             if (result.Success)
             {
                 rule.LastRunResult = $"OK — {qty} @ {price} (orderId={result.OrderId})";
-                await _notify.Pushover($"DCA Buy {rule.Symbol}", $"Bought {qty} {rule.Symbol.Split('/')[0]} @ {price:F2} USD (${rule.AmountUsd:F2} DCA)");
+                await _notify.Pushover($"DCA Buy {rule.Symbol}", $"Placed buy of {qty} {rule.Symbol.Split('/')[0]} @ {price} ({OrderCostText(rule.Symbol, qty, price)})");
             }
             else if (result.Unknown)
             {
@@ -228,6 +246,8 @@ public class DcaJob
             {
                 rule.LastRunResult = $"Error: {result.Error}";
                 _logger.LogError("[DCA] Order failed for rule {Id}: {Error}", ruleId, result.Error);
+                // A scheduled buy that silently fails (e.g. insufficient funds) would otherwise go unnoticed run after run
+                await _notify.Pushover($"DCA Failed {rule.Symbol}", rule.LastRunResult);
             }
         }
         catch (Exception ex)
@@ -240,5 +260,14 @@ public class DcaJob
         // A failure here must not throw: the buy may already be on Kraken and nothing may re-run it
         try { await db.SaveChangesAsync(ct); }
         catch (Exception ex) { _logger.LogCritical(ex, "[DCA] Could not record the result of rule {Id}: {Result}", ruleId, rule.LastRunResult); }
+    }
+
+    /// <summary>What the order actually costs, in the pair's quote currency. Not the rule's AmountUsd: ATR sizing changes
+    /// the quantity, and the price is shown at the pair's own precision (a fixed 2 decimals read "@ 0.00" for small coins).</summary>
+    internal static string OrderCostText(string symbol, decimal qty, decimal price)
+    {
+        var parts = symbol.Split('/');
+        var quote = parts.Length == 2 ? TradingStateService.NormalizeAsset(parts[1]) : "";
+        return $"{qty * price:F2} {quote}".TrimEnd();
     }
 }

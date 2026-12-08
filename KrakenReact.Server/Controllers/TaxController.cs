@@ -19,7 +19,9 @@ public class TaxController : ControllerBase
         try
         {
             var years = await _tax.ListTaxYearsAsync(ct);
-            return Ok(years.Select(y => new
+            // A trade from before the first modelled year (Kraken dates from 2013) used to throw here and take the whole Tax page
+            // down; those years are left out of the list instead, and the report endpoints explain why
+            return Ok(years.Where(TaxConstants.IsSupported).Select(y => new
             {
                 startYear = y.StartYear,
                 label = y.Label,
@@ -49,6 +51,8 @@ public class TaxController : ControllerBase
     {
         if (year < 2009 || year > DateTime.UtcNow.Year + 1)
             return BadRequest(new { message = $"{year} is not a plausible tax year." });
+        if (!TaxConstants.IsSupported(new UkTaxYear(year)))
+            return BadRequest(new { message = $"Reports start at {TaxConstants.FirstSupportedYear}-{(TaxConstants.FirstSupportedYear + 1) % 100:D2}: earlier years had different CGT rates (18%/28%) that this report does not model." });
 
         try
         {
@@ -91,6 +95,8 @@ public class TaxController : ControllerBase
     {
         if (year < 2009 || year > DateTime.UtcNow.Year + 1)
             return BadRequest(new { message = $"{year} is not a plausible tax year." });
+        if (!TaxConstants.IsSupported(new UkTaxYear(year)))
+            return BadRequest(new { message = $"Reports start at {TaxConstants.FirstSupportedYear}-{(TaxConstants.FirstSupportedYear + 1) % 100:D2}: earlier years had different CGT rates (18%/28%) that this report does not model." });
 
         try
         {

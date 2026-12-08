@@ -87,13 +87,7 @@ public class BracketMonitorJob
             : price >= stopPrice;
     }
 
-    private decimal CurrentPrice(string symbol)
-    {
-        var key = _state.ResolveSymbolKey(symbol);
-        if (_state.Prices.TryGetValue(key, out var item) && item.BestKline?.Close > 0)
-            return item.BestKline.Close;
-        return _state.LatestPrice(_state.NormalizeOrderSymbolBase(symbol))?.Close ?? 0m;
-    }
+    private decimal CurrentPrice(string symbol) => _state.PairPrice(symbol);
 
     private static bool IsLive(OrderStatus status) => status is OrderStatus.Open or OrderStatus.Pending;
 
@@ -201,7 +195,15 @@ public class BracketMonitorJob
         // Free the coins first; if the cancel fails, do nothing this tick (the order may be filling) and retry
         if (!string.IsNullOrEmpty(bracket.TakeProfitOrderId))
         {
-            if (!await _kraken.CancelOrderAsync(bracket.TakeProfitOrderId)) return;
+            var tpId = bracket.TakeProfitOrderId;
+            if (!await _kraken.CancelOrderAsync(tpId)) return;
+            // Its final fill, read after the cancel (it may have filled further since it was read above), comes off the
+            // position for good. Before, the fill was only known on this tick: if the exit below then failed, the retry on
+            // the next tick (TP id cleared) tried to close the full original quantity — more than is held — every minute.
+            var final = await _kraken.GetOrderInfoAsync(tpId);
+            if (final != null) tpFilled = Math.Max(tpFilled, final.QuantityFilled);
+            bracket.Quantity = Math.Max(0m, bracket.Quantity - tpFilled);
+            tpFilled = 0m;
             bracket.TakeProfitOrderId = null;
         }
 

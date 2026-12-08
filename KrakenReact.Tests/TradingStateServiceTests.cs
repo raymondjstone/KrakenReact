@@ -733,4 +733,21 @@ public class TradingStateServiceTests
         var second = svc.GetOrAddPrice("SOL/USD");
         Assert.Same(first, second);
     }
+
+    [Fact]
+    public void LatestPrice_IgnoresNonUsdPairsForTheSameBase()
+    {
+        // With EUR configured as a base currency, ETH/EUR sits in Prices too; its price is not ETH's USD price
+        var svc = CreateService();
+        svc.Symbols["ETH/EUR"] = new KrakenSymbol { WebsocketName = "ETH/EUR", BaseAsset = "XETH", QuoteAsset = "ZEUR" };
+        svc.Symbols["ETH/USD"] = new KrakenSymbol { WebsocketName = "ETH/USD", BaseAsset = "XETH", QuoteAsset = "ZUSD" };
+        var eur = new PriceDataItem { Symbol = "ETH/EUR" };
+        eur.AddKline(new DerivedKline { Asset = "ETH/EUR", Close = 2_500m, OpenTime = DateTime.UtcNow });
+        var usd = new PriceDataItem { Symbol = "ETH/USD" };
+        usd.AddKline(new DerivedKline { Asset = "ETH/USD", Close = 3_000m, OpenTime = DateTime.UtcNow });
+        svc.Prices["ETH/EUR"] = eur;
+        svc.Prices["ETH/USD"] = usd;
+
+        Assert.Equal(3_000m, svc.LatestPrice("ETH")!.Close);
+    }
 }

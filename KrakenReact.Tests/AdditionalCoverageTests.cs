@@ -135,6 +135,7 @@ public class TradingStateServiceExtraTests
     [InlineData("open", true)]
     [InlineData("New", true)]
     [InlineData("PendingNew", true)]
+    [InlineData("Pending", true)]   // REST OrderStatus.Pending
     [InlineData("pending_new", true)]
     [InlineData("PartiallyFilled", true)]
     [InlineData("partially_filled", true)]

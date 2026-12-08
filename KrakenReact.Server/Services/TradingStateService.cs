@@ -72,7 +72,12 @@ public partial class TradingStateService
     {
         CachedTrades = trades.ToList();
         try { RecalculateCostBasis(); }
-        catch (Exception) { /* keep the previous cost basis rather than failing the trade refresh */ }
+        catch (Exception ex)
+        {
+            // Keep the previous cost basis rather than failing the trade refresh — but say so: stop-loss and take-profit
+            // decisions run on these figures, and a silent failure left them stale with nothing in the log
+            Serilog.Log.Error(ex, "[CostBasis] Recalculation failed; keeping the previous cost basis");
+        }
     }
     public void SetCachedLedgers(IEnumerable<KrakenLedgerEntry> ledgers) => CachedLedgers = ledgers.ToList();
 

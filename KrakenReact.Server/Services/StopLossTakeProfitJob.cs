@@ -198,6 +198,11 @@ public class StopLossTakeProfitJob
             else
             {
                 _logger.LogError("[TakeProfit] Failed to place take-profit for {Asset}: {Error}", bal.Asset, result.Error);
+                // Notified like the stop-loss: an unconfirmed sell may be live on Kraken, and a failure means no profit is being taken
+                await _notify.Pushover(result.Unknown ? $"Take-Profit UNCONFIRMED — {bal.Asset}" : $"Take-Profit FAILED — {bal.Asset}",
+                    result.Unknown
+                        ? $"Could not confirm whether the limit sell was placed ({result.Error}). Check Kraken before doing anything else."
+                        : result.Error ?? "unknown error");
             }
         }
     }
@@ -266,9 +271,11 @@ public class StopLossTakeProfitJob
                 else
                 {
                     _logger.LogError("[TrailingStop] Failed to place order for {Asset}: {Error}", bal.Asset, result.Error);
-                    if (result.Unknown)
-                        await _notify.Pushover($"Trailing Stop UNCONFIRMED — {bal.Asset}",
-                            $"Could not confirm whether the market sell was placed ({result.Error}). Check Kraken.");
+                    // A rejected stop leaves a falling position unprotected, so it is alerted as well as an unconfirmed one
+                    await _notify.Pushover(result.Unknown ? $"Trailing Stop UNCONFIRMED — {bal.Asset}" : $"Trailing Stop FAILED — {bal.Asset}",
+                        result.Unknown
+                            ? $"Could not confirm whether the market sell was placed ({result.Error}). Check Kraken."
+                            : $"The market sell was rejected: {result.Error ?? "unknown error"} — it will be retried next run");
                 }
             }
             catch (Exception ex) { _logger.LogError(ex, "[TrailingStop] Error processing {Asset}", bal.Asset); }
@@ -369,7 +376,7 @@ public class StopLossTakeProfitJob
 
         var disarmedRow = await db.AppSettings.FirstOrDefaultAsync(s => s.Key == DisarmedRulesKey, ct);
         var disarmed = ParseDisarmedRules(disarmedRow?.Value);
-        var before = SerializeDisarmedRules(disarmed);
+        var saved = SerializeDisarmedRules(disarmed);
 
         foreach (var rule in rules)
         {
@@ -379,18 +386,30 @@ public class StopLossTakeProfitJob
                 rule.LastResult = $"Exception: {ex.Message}";
                 _logger.LogError(ex, "[ProfitLadder] Error processing rule {Id}", rule.Id);
             }
-        }
 
-        var after = SerializeDisarmedRules(disarmed);
-        if (after != before)
-        {
-            if (disarmedRow == null)
-                db.AppSettings.Add(new AppSettings { Key = DisarmedRulesKey, Value = after, Description = "Profit ladder rules that have sold and are waiting for the gain to fall back below their trigger (managed automatically)" });
-            else
-                disarmedRow.Value = after;
+            // Saved after every rule, not once at the end: a sell placed for this rule must have its cooldown and disarm
+            // recorded even if a later rule or the final save fails, or the next tick sells another slice
+            var now = SerializeDisarmedRules(disarmed);
+            if (now != saved)
+            {
+                if (disarmedRow == null)
+                {
+                    disarmedRow = new AppSettings { Key = DisarmedRulesKey, Value = now, Description = "Profit ladder rules that have sold and are waiting for the gain to fall back below their trigger (managed automatically)" };
+                    db.AppSettings.Add(disarmedRow);
+                }
+                else
+                    disarmedRow.Value = now;
+            }
+            try
+            {
+                await db.SaveChangesAsync(CancellationToken.None);
+                saved = now;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogCritical(ex, "[ProfitLadder] Could not record the result of rule {Id}: {Result}", rule.Id, rule.LastResult);
+            }
         }
-
-        await db.SaveChangesAsync(ct);
     }
 
     /// <summary>AppSettings key holding the ids of profit-ladder rules that have fired and not yet re-armed.</summary>
@@ -473,6 +492,10 @@ public class StopLossTakeProfitJob
         else
         {
             _logger.LogError("[ProfitLadder] Failed to place order for {Asset}: {Error}", bal.Asset, result.Error);
+            await _notify.Pushover(result.Unknown ? $"Profit Ladder UNCONFIRMED — {bal.Asset}" : $"Profit Ladder FAILED — {bal.Asset}",
+                result.Unknown
+                    ? $"Could not confirm whether the sell of {sellQty:F6} {bal.Asset} was placed ({result.Error}). Check Kraken."
+                    : $"Sell of {sellQty:F6} {bal.Asset} failed: {result.Error ?? "unknown"} — will retry after the cooldown");
         }
     }
 

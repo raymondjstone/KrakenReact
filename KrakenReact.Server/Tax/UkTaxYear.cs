@@ -25,8 +25,8 @@ public sealed record UkTaxYear(int StartYear)
 
 /// <summary>
 /// Converts stored timestamps to UK local time. The tax year boundary and the same-day and 30-day
-/// rules are all defined on UK calendar days, so a trade at 00:30 UTC on 6 April in British Summer
-/// Time belongs to the previous day — and, on that date, to the previous tax year.
+/// rules are all defined on UK calendar days, so a trade at 23:30 UTC on 5 April in British Summer
+/// Time (00:30 on 6 April in the UK) belongs to the next day — and, on that date, to the next tax year.
 /// </summary>
 public static class UkTime
 {

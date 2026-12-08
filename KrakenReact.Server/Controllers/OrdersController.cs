@@ -82,6 +82,22 @@ public class OrdersController : ControllerBase
         });
     }
 
+    private static bool IsSell(string side) => side.Equals("Sell", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Stop and take-profit prices for a bracket on an order of <paramref name="side"/>, 0 where not requested. A buy is
+    /// protected by a stop below entry and takes profit above it; a sell the reverse — which is how BracketMonitorJob
+    /// reads them. (Both used to be computed as for a buy, so a sell's stop sat below the market and fired at once.)
+    /// Rounded to 8 places; the pair's exact precision is applied at placement.
+    /// </summary>
+    internal static (decimal Stop, decimal TakeProfit) BracketPrices(string side, decimal entry, decimal? stopPct, decimal? tpPct)
+    {
+        var sign = IsSell(side) ? -1m : 1m;
+        var stop = stopPct.HasValue ? Math.Round(entry * (1 - sign * stopPct.Value / 100m), 8) : 0m;
+        var tp = tpPct.HasValue ? Math.Round(entry * (1 + sign * tpPct.Value / 100m), 8) : 0m;
+        return (Math.Max(stop, 0m), Math.Max(tp, 0m));
+    }
+
     [HttpPost]
     public async Task<ActionResult> Create([FromBody] CreateOrderRequest req)
     {
@@ -91,6 +107,12 @@ public class OrdersController : ControllerBase
             return BadRequest(new { error = "Price and quantity must be positive" });
         if (!req.Side.Equals("Buy", StringComparison.OrdinalIgnoreCase) && !req.Side.Equals("Sell", StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { error = "Side must be Buy or Sell" });
+        // Checked before the order is placed: afterwards a bad bracket can only be dropped or, worse, acted on — a
+        // negative stop % put the stop on the wrong side of entry, so the monitor exited the position at once.
+        if (req.BracketStopPct is { } stopPct && (stopPct <= 0 || stopPct >= 100))
+            return BadRequest(new { error = "Bracket stop % must be between 0 and 100" });
+        if (req.BracketTakeProfitPct is { } tpPct && (tpPct <= 0 || tpPct > 1000 || (IsSell(req.Side) && tpPct >= 100)))
+            return BadRequest(new { error = "Bracket take-profit % must be positive (and below 100 for a sell)" });
 
         var deviation = CheckPriceDeviation(req.Symbol, req.Side, req.Price, req.ConfirmPriceDeviation, out var asTaker);
         if (deviation != null) return deviation;
@@ -139,12 +161,7 @@ public class OrdersController : ControllerBase
             await using var db = await _dbFactory.CreateDbContextAsync();
             foreach (var orderId in result.Data.OrderIds)
             {
-                var stopPrice = req.BracketStopPct.HasValue
-                    ? Math.Round(req.Price * (1 - req.BracketStopPct.Value / 100m), 8) // exact pair precision applied at placement
-                    : 0m;
-                var tpPrice = req.BracketTakeProfitPct.HasValue
-                    ? Math.Round(req.Price * (1 + req.BracketTakeProfitPct.Value / 100m), 8)
-                    : 0m;
+                var (stopPrice, tpPrice) = BracketPrices(req.Side, req.Price, req.BracketStopPct, req.BracketTakeProfitPct);
 
                 if (stopPrice > 0 || tpPrice > 0)
                 {
@@ -175,6 +192,9 @@ public class OrdersController : ControllerBase
     public async Task<ActionResult> Amend(string id, [FromBody] AmendOrderRequest req)
     {
         // Find the order to get symbol
+        if (req == null || req.Price <= 0 || req.Quantity <= 0)
+            return BadRequest(new { error = "Price and quantity must be positive" });
+
         var order = _state.Orders.Values.FirstOrDefault(o => o.Id == id);
         if (order == null) return NotFound();
 
@@ -220,8 +240,31 @@ public class OrdersController : ControllerBase
         // Broadcast updates to all clients
         BroadcastInBackground();
 
+        // The amend already happened on Kraken, so a failure here must not turn into an error response (a retry would amend a
+        // dead id) — but it is worth shouting about, because the owning position is now watching the wrong order
+        if (newId != id)
+        {
+            try
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync();
+                var n = await ManagedOrders.RepointAsync(db, id, newId, req.Price, req.Quantity);
+                if (n > 0) Serilog.Log.Information("Amend of {OldId} -> {NewId}: repointed {Count} MicroTrade/bracket record(s)", id, newId, n);
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Error(ex, "Amend of {OldId} -> {NewId} succeeded but the MicroTrade/bracket records could not be repointed", id, newId);
+                return Ok(new { warning = "The order was amended, but a MicroTrade position or bracket that owns it could not be updated to the new order id — check it." });
+            }
+        }
+
         return Ok();
     }
+
+    /// <summary>Quantity of each ladder order: floored to the pair's lot precision so the slices never add up to more than
+    /// the total. (Rounding to 6 places could round up, and a ladder selling a whole balance then had its last order
+    /// rejected for insufficient funds.)</summary>
+    internal static decimal LadderSliceQty(decimal totalQty, int count, int lotDecimals) =>
+        count <= 0 ? 0 : KrakenReact.Server.Utils.DecimalMath.FloorToDecimals(totalQty / count, lotDecimals > 0 ? lotDecimals : 0);
 
     /// <summary>POST /api/orders/ladder — place N evenly-spaced limit orders</summary>
     [HttpPost("ladder")]
@@ -236,8 +279,11 @@ public class OrdersController : ControllerBase
 
         var side = ladderSide == "Buy" ? OrderSide.Buy : OrderSide.Sell;
         var priceStep = (req.EndPrice - req.StartPrice) / (req.Count - 1);
-        var qtyEach = Math.Round(req.TotalQty / req.Count, 6);
         var symbol = req.Symbol.Replace("/", "");
+        var pairMeta = _state.Symbols.Values.FirstOrDefault(s =>
+            s.WebsocketName.Replace("/", "").Equals(symbol, StringComparison.OrdinalIgnoreCase));
+        var qtyEach = LadderSliceQty(req.TotalQty, req.Count, pairMeta?.LotDecimals ?? 8);
+        if (qtyEach <= 0) return BadRequest($"TotalQty is too small to split into {req.Count} orders");
 
         var placed = new List<string>();
         var errors = new List<string>();
@@ -246,11 +292,15 @@ public class OrdersController : ControllerBase
         {
             var price = Math.Round(req.StartPrice + priceStep * i, 8); // PlaceOrderAsync rounds to the pair's PriceDecimals
             var clientId = KrakenReact.Server.Utils.ClientOrderId.GenerateTimestampWithPrefix($"ladder{i}-");
-            var result = await _kraken.PlaceOrderAsync(symbol, side, OrderType.Limit, qtyEach, price, clientId);
-            if (result.Success)
-                placed.AddRange(result.Data.OrderIds ?? []);
+            // With recovery, like every other order path: a timed-out request is looked up by userref rather than reported
+            // as failed, so the user isn't prompted to re-place an order that is already on the book
+            var result = await _kraken.PlaceOrderWithRecoveryAsync(symbol, side, OrderType.Limit, qtyEach, price, clientId);
+            if (result.Success && result.OrderId != null)
+                placed.Add(result.OrderId);
+            else if (result.Unknown)
+                errors.Add($"Order {i + 1} @ {price}: could not confirm whether it was placed ({result.Error}) — check Kraken before re-placing it");
             else
-                errors.Add($"Order {i + 1} @ {price}: {result.Error?.Message}");
+                errors.Add($"Order {i + 1} @ {price}: {result.Error}");
         }
 
         if (errors.Count > 0)
@@ -279,10 +329,13 @@ public class OrdersController : ControllerBase
             return BadRequest(new { error = $"Cannot find a USD trading pair for {asset}" });
 
         var clientId = KrakenReact.Server.Utils.ClientOrderId.GenerateTimestampWithPrefix("CL");
-        var result = await _kraken.PlaceOrderAsync(sym, Kraken.Net.Enums.OrderSide.Sell, Kraken.Net.Enums.OrderType.Market, bal.Available, 0, clientId);
+        // With recovery: a timed-out market sell has usually gone through, and reporting it as failed invited a second click
+        var result = await _kraken.PlaceOrderWithRecoveryAsync(sym, Kraken.Net.Enums.OrderSide.Sell, Kraken.Net.Enums.OrderType.Market, bal.Available, 0, clientId, postOnly: false);
 
+        if (result.Unknown)
+            return StatusCode(502, new { error = $"Could not confirm whether the close order was placed ({result.Error}). Check Kraken before trying again." });
         if (!result.Success)
-            return BadRequest(new { error = result.Error?.Message ?? "Failed to place close order" });
+            return BadRequest(new { error = result.Error ?? "Failed to place close order" });
 
         _ = Task.Run(async () =>
         {
@@ -290,7 +343,7 @@ public class OrdersController : ControllerBase
             catch (Exception ex) { Serilog.Log.Warning(ex, "OrderUpdate broadcast failed after closing {Asset}", asset); }
         });
 
-        return Ok(new { message = $"Close order placed for {bal.Available} {asset}", orderIds = result.Data.OrderIds });
+        return Ok(new { message = $"Close order placed for {bal.Available} {asset}", orderIds = result.OrderId == null ? Array.Empty<string>() : new[] { result.OrderId } });
     }
 
     /// <summary>GET /api/orders/debug — diagnostic info for price lookups per order</summary>

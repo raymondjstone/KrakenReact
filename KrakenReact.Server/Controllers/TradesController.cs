@@ -61,7 +61,7 @@ public class TradesController : ControllerBase
                     Id = l.Id, ReferenceId = l.ReferenceId, Timestamp = l.Timestamp,
                     Type = l.Type.ToString(), SubType = l.SubType, Asset = l.Asset,
                     Quantity = l.Quantity, Fee = l.Fee, BalanceAfter = l.BalanceAfter,
-                    FeePercentage = l.BalanceAfter == 0 ? 0 : Math.Round(l.Fee / (l.BalanceAfter + l.Fee) * 100, 2),
+                    FeePercentage = LedgerController.FeePct(l.Quantity, l.Fee),
                     AssetClass = l.AssetClass
                 }).ToList()
             };
@@ -129,7 +129,7 @@ public class TradesController : ControllerBase
                             Id = l.Id, ReferenceId = l.ReferenceId, Timestamp = l.Timestamp,
                             Type = l.Type.ToString(), SubType = l.SubType, Asset = l.Asset,
                             Quantity = l.Quantity, Fee = l.Fee, BalanceAfter = l.BalanceAfter,
-                            FeePercentage = l.BalanceAfter == 0 ? 0 : Math.Round(l.Fee / (l.BalanceAfter + l.Fee) * 100, 2),
+                            FeePercentage = LedgerController.FeePct(l.Quantity, l.Fee),
                         }).ToList()
                     };
                 }).ToList()
@@ -150,6 +150,11 @@ public class TradesController : ControllerBase
         var totalQty = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var avgCost  = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var cumPnl   = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        // Assets bought at least once in a quote currency with no USD value: their cost basis is unknown
+        var unpriced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // P&L is in USD: an ETH/XBT price is in BTC and an ETH/GBP one in pounds, and averaging those with ETH/USD
+        // prices as raw numbers produced nonsense (a sale for 0.05 XBT read as a ~$3,000 loss). Current rates.
+        var usdPerUnit = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
 
         var results = new List<object>();
 
@@ -160,11 +165,15 @@ public class TradesController : ControllerBase
 
             if (!totalQty.ContainsKey(asset)) { totalQty[asset] = 0m; avgCost[asset] = 0m; cumPnl[asset] = 0m; }
 
+            if (!usdPerUnit.TryGetValue(sym, out var rate))
+                usdPerUnit[sym] = rate = _state.UsdPerQuoteUnit(_state.NormalizeOrderSymbolQuote(sym));
+
             var qty   = t.Quantity;
-            var price = t.Price;
+            var price = t.Price * rate;
 
             if (t.Side == OrderSide.Buy)
             {
+                if (rate <= 0m) unpriced.Add(asset);
                 var oldQty = totalQty[asset];
                 var oldAvg = avgCost[asset];
                 var newQty = oldQty + qty;
@@ -173,10 +182,11 @@ public class TradesController : ControllerBase
             }
             else // Sell
             {
+                var known    = rate > 0m && !unpriced.Contains(asset);
                 var basis    = avgCost[asset];
                 var pnl      = qty * (price - basis);
                 var pnlPct   = basis > 0 ? pnl / (qty * basis) * 100m : 0m;
-                cumPnl[asset] += pnl;
+                if (known) cumPnl[asset] += pnl;
 
                 results.Add(new
                 {
@@ -190,9 +200,9 @@ public class TradesController : ControllerBase
                     quantity       = Math.Round(qty, 9),
                     quoteQuantity  = Math.Round(t.QuoteQuantity, 9),
                     fee            = Math.Round(t.Fee, 9),
-                    avgCostBasis   = Math.Round(basis, 9),
-                    pnl            = Math.Round(pnl, 4),
-                    pnlPct         = Math.Round(pnlPct, 4),
+                    avgCostBasis   = known ? Math.Round(basis, 9) : (decimal?)null,
+                    pnl            = known ? Math.Round(pnl, 4) : (decimal?)null,
+                    pnlPct         = known ? Math.Round(pnlPct, 4) : (decimal?)null,
                     cumulativePnl  = Math.Round(cumPnl[asset], 4),
                 });
 

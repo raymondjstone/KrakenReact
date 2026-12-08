@@ -80,7 +80,7 @@ export default function PriceAlertsPage() {
         setForm(EMPTY_FORM);
         flash(editId ? 'Alert updated' : 'Alert created');
       })
-      .catch(() => flash('Error saving alert'));
+      .catch(e => flash(errorMessage(e, 'Error saving alert')));
   };
 
   const handleDelete = (id) => {
@@ -91,7 +91,7 @@ export default function PriceAlertsPage() {
   const handleReset = (id) => {
     api.post(`/pricealerts/${id}/reset`)
       .then(() => { load(); flash('Alert reset — will trigger again'); })
-      .catch(() => flash('Error resetting alert'));
+      .catch(e => flash(errorMessage(e, 'Error resetting alert')));
   };
 
   const fmt = (dt) => dt ? new Date(dt).toLocaleString() : '';

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 import { getConnection } from '../api/signalRService';
 import { formatPrice } from '../utils/formatters';
 
@@ -135,7 +135,7 @@ export default function PairedTradesPage() {
       .catch(err => {
         setOrders([]);
         setRewards([]);
-        setError(err.response?.data?.message || 'Failed to load trades');
+        setError(errorMessage(err, 'Failed to load trades'));
         setLoading(false);
       });
   }, [asset]);

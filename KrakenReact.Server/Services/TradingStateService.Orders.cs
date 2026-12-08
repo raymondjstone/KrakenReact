@@ -17,10 +17,10 @@ public partial class TradingStateService
         // corrupt the value, causing the dashboard price to oscillate.
         if (order.LatestPrice <= 0)
         {
-            var baseAsset = NormalizeOrderSymbolBase(order.Symbol);
-            var latestPrice = LatestPrice(baseAsset);
-            if (latestPrice?.Close > 0)
-                order.LatestPrice = latestPrice.Close;
+            // The pair's own price: an order on ETH/GBP is priced in pounds, so ETH's USD price put it miles from market
+            var pairPrice = PairPrice(order.Symbol);
+            if (pairPrice > 0)
+                order.LatestPrice = pairPrice;
         }
 
         if (order.LatestPrice > 0)
@@ -72,6 +72,7 @@ public partial class TradingStateService
         if (string.IsNullOrEmpty(status)) return false;
         return status.Equals("Open", StringComparison.OrdinalIgnoreCase)
             || status.Equals("New", StringComparison.OrdinalIgnoreCase)
+            || status.Equals("Pending", StringComparison.OrdinalIgnoreCase)   // REST OrderStatus.Pending: accepted, not yet on the book
             || status.Equals("PendingNew", StringComparison.OrdinalIgnoreCase)
             || status.Equals("pending_new", StringComparison.OrdinalIgnoreCase)
             || status.Equals("PartiallyFilled", StringComparison.OrdinalIgnoreCase)

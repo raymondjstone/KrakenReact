@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 import { getConnection } from '../api/signalRService';
 import { setVisibleInterval } from '../utils/visibleInterval';
 
@@ -163,7 +163,7 @@ export default function MicroTradePage() {
       fetchAll();
       setForm(null);
     } catch (err) {
-      flash(err.response?.data?.message || 'Save failed');
+      flash(errorMessage(err, 'Save failed'));
     } finally {
       setSaving(false);
     }
@@ -181,7 +181,7 @@ export default function MicroTradePage() {
     if (field === 'buyLimitPct' && next <= rule.dropPct) return flash('Buy limit must stay above the buy margin');
     setRules(prev => prev.map(r => r.id === rule.id ? updated : r));
     try { await api.put(`/microtrade/${rule.id}`, updated); }
-    catch (err) { flash(err.response?.data?.message || 'Update failed'); fetchAll(); }
+    catch (err) { flash(errorMessage(err, 'Update failed')); fetchAll(); }
   };
 
   // Step the rule's drop interval to the previous/next supported window (1/4/6/12/24h); stops at the ends.
@@ -193,26 +193,26 @@ export default function MicroTradePage() {
     const updated = { ...rule, dropIntervalHours: next };
     setRules(prev => prev.map(r => r.id === rule.id ? updated : r));
     try { await api.put(`/microtrade/${rule.id}`, updated); }
-    catch (err) { flash(err.response?.data?.message || 'Update failed'); fetchAll(); }
+    catch (err) { flash(errorMessage(err, 'Update failed')); fetchAll(); }
   };
 
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this micro trade rule? Order history is kept.')) return;
     try { await api.delete(`/microtrade/${id}`); fetchAll(); }
-    catch (e) { flash(e?.response?.data?.message || 'Delete failed'); }
+    catch (e) { flash(errorMessage(e, 'Delete failed')); }
   };
 
   const handleTrigger = async (id) => {
     try {
       await api.post(`/microtrade/${id}/trigger`);
       flash('Check enqueued — see Hangfire for progress');
-    } catch { flash('Trigger failed'); }
+    } catch (e) { flash(errorMessage(e, 'Trigger failed')); }
   };
 
   const handleCancelOrder = async (id) => {
     if (!window.confirm('Cancel the open leg of this order?')) return;
     try { await api.post(`/microtrade/orders/${id}/cancel`); fetchAll(); }
-    catch (e) { flash(e?.response?.data?.message || 'Cancel failed'); }
+    catch (e) { flash(errorMessage(e, 'Cancel failed')); }
   };
 
   const inputStyle = {

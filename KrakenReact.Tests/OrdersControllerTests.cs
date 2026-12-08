@@ -71,4 +71,43 @@ public class OrdersControllerTests
         Assert.Equal("o2", orders[1].Id);
         Assert.Equal("o1", orders[2].Id);
     }
+
+    [Theory]
+    [InlineData("Buy", 95, 110)]  // long: stop below entry, take-profit above
+    [InlineData("Sell", 105, 90)] // short: stop above entry, take-profit below (as BracketMonitorJob reads them)
+    public void BracketPrices_AreOnTheCorrectSideOfEntryForTheOrderSide(string side, double stop, double tp)
+    {
+        var (s, t) = OrdersController.BracketPrices(side, 100m, 5m, 10m);
+        Assert.Equal((decimal)stop, s);
+        Assert.Equal((decimal)tp, t);
+        Assert.False(KrakenReact.Server.Services.BracketMonitorJob.IsStopHit(side, 100m, s)); // not hit at entry
+    }
+
+    [Theory]
+    [InlineData("Buy", -5.0, null)]
+    [InlineData("Buy", 100.0, null)]
+    [InlineData("Buy", null, 0.0)]
+    [InlineData("Sell", null, 100.0)] // a sell's take-profit at -100% would be a price of 0
+    public async Task Create_InvalidBracket_IsRefusedBeforeAnyOrderIsPlaced(string side, double? stopPct, double? tpPct)
+    {
+        var (controller, _) = CreateController(); // kraken is null: reaching placement would throw
+        var result = await controller.Create(new CreateOrderRequest
+        {
+            Symbol = "XBT/USD", Side = side, Price = 100m, Quantity = 1m,
+            BracketStopPct = (decimal?)stopPct, BracketTakeProfitPct = (decimal?)tpPct,
+        });
+        Assert.IsType<BadRequestObjectResult>(result);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(100, 0)]
+    [InlineData(-1, 1)]
+    public async Task Amend_NonPositivePriceOrQuantity_IsRefused(double price, double qty)
+    {
+        var (controller, state) = CreateController();
+        state.Orders["o1"] = new OrderDto { Id = "o1", Symbol = "XBTUSD", Side = "Buy", Status = "Open" };
+        var result = await controller.Amend("o1", new AmendOrderRequest { Price = (decimal)price, Quantity = (decimal)qty });
+        Assert.IsType<BadRequestObjectResult>(result);
+    }
 }

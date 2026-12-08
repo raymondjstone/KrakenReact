@@ -18,7 +18,7 @@ public class DelistedPriceService
 
     // Set of all pair names found in CSV header scan (upper, no slash)
     private readonly HashSet<string> _availablePairs = new(StringComparer.OrdinalIgnoreCase);
-    private bool _indexBuilt;
+    private volatile bool _indexBuilt; // volatile: read outside the lock (double-checked), must not be seen before the index it guards
     private readonly object _lock = new();
 
     public DelistedPriceService(ILogger<DelistedPriceService> logger)

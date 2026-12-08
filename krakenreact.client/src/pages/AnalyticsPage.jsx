@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 
 export default function AnalyticsPage() {
   const [activeSection, setActiveSection] = useState('heatmap');
@@ -334,19 +334,26 @@ function CorrelationMatrix() {
   const [customSymbols, setCustomSymbols] = useState('');
   const [error, setError] = useState('');
 
+  // Refetches as the symbols box is typed in: debounced, and a response is only applied if it is for the latest request,
+  // so a slow answer for "BTC,E" can no longer land after (and overwrite) the one for "BTC,ETH"
   const fetchCorrelation = useCallback(() => {
-    setLoading(true);
-    setError('');
-    const q = customSymbols.trim() ? `&symbols=${encodeURIComponent(customSymbols)}` : '';
-    api.get(`/correlation?days=${days}${q}`)
-      .then(r => { setData(r.data); setLoading(false); })
-      .catch(err => {
-        setError(err.response?.data?.message || 'Error loading correlation data');
-        setLoading(false);
-      });
+    let active = true;
+    const timer = setTimeout(() => {
+      setLoading(true);
+      setError('');
+      const q = customSymbols.trim() ? `&symbols=${encodeURIComponent(customSymbols)}` : '';
+      api.get(`/correlation?days=${days}${q}`)
+        .then(r => { if (active) { setData(r.data); setLoading(false); } })
+        .catch(err => {
+          if (!active) return;
+          setError(errorMessage(err, 'Error loading correlation data'));
+          setLoading(false);
+        });
+    }, 400);
+    return () => { active = false; clearTimeout(timer); };
   }, [days, customSymbols]);
 
-  useEffect(() => { fetchCorrelation(); }, [fetchCorrelation]);
+  useEffect(() => fetchCorrelation(), [fetchCorrelation]);
 
   const corrColor = (v) => {
     if (v === 1) return 'rgba(99,102,241,0.9)';

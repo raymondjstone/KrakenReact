@@ -203,9 +203,8 @@ public class BalancesController : ControllerBase
 
         var result = targetMap.Select(kvp =>
         {
-            var asset = kvp.Key;
+            var bal = RebalanceJob.MatchBalance(balances, kvp.Key, out var asset);
             var targetPct = kvp.Value;
-            var bal = balances.FirstOrDefault(b => string.Equals(b.Asset, asset, StringComparison.OrdinalIgnoreCase));
             var currentUsd = bal?.LatestValue ?? 0m;
             var currentPct = totalUsd > 0 ? currentUsd / totalUsd * 100m : 0m;
             var driftPct = currentPct - targetPct;

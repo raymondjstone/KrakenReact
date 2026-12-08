@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 
 const EMPTY = {
   symbol: '', maxDeviationPct: 2, minAgeMinutes: 15, maxAgeMinutes: 0,
@@ -38,7 +38,7 @@ export default function AutoRepricePage() {
       load();
       setForm(null);
     } catch (err) {
-      flash(err.response?.data?.message || 'Save failed');
+      flash(errorMessage(err, 'Save failed'));
     } finally {
       setSaving(false);
     }
@@ -47,7 +47,7 @@ export default function AutoRepricePage() {
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this reprice rule?')) return;
     try { await api.delete(`/autoreprice/${id}`); load(); }
-    catch { flash('Delete failed'); }
+    catch (e) { flash(errorMessage(e, 'Delete failed')); }
   };
 
   const inp = { padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-primary)', color: 'var(--text-primary)', fontSize: 13, width: '100%' };
@@ -70,7 +70,7 @@ export default function AutoRepricePage() {
             await api.post('/autoreprice/trigger');
             flash('Job triggered — refresh in a few seconds');
             setTimeout(load, 4000);
-          } catch { flash('Trigger failed'); }
+          } catch (e) { flash(errorMessage(e, 'Trigger failed')); }
         }} style={{ padding: '6px 14px', background: 'var(--bg-primary)', color: 'var(--text-muted)', border: '1px solid var(--border)', borderRadius: 4, cursor: 'pointer', fontSize: 13 }}>
           Run Now
         </button>

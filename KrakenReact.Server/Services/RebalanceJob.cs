@@ -1,6 +1,7 @@
 using Hangfire;
 using Kraken.Net.Enums;
 using KrakenReact.Server.Data;
+using KrakenReact.Server.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace KrakenReact.Server.Services;
@@ -30,6 +31,17 @@ public class RebalanceJob
 
     // No automatic retry: the orders are placed before the result is saved, so a retry after a failed save would rebalance a
     // second time. The lock stops a scheduled run and a "run now" from overlapping and double-trading.
+    /// <summary>Room left for the buy fee: Kraken's highest standard taker fee (0.40%).</summary>
+    internal const decimal BuyFeeReserve = 0.004m;
+
+    internal static readonly TimeSpan ExecutionCooldown = TimeSpan.FromMinutes(5);
+
+    /// <summary>True when this schedule placed orders within <see cref="ExecutionCooldown"/>.</summary>
+    internal static bool RecentlyExecuted(RebalanceSchedule schedule, DateTime nowUtc) =>
+        schedule.LastRunAt is { } last && nowUtc - last < ExecutionCooldown &&
+        (schedule.LastRunResult?.StartsWith("OK — rebalanced", StringComparison.Ordinal) == true ||
+         schedule.LastRunResult?.StartsWith("Partial", StringComparison.Ordinal) == true);
+
     [AutomaticRetry(Attempts = 0)]
     [DisableConcurrentExecution(timeoutInSeconds: 120)]
     public async Task ExecuteAsync(int scheduleId, CancellationToken ct = default)
@@ -81,6 +93,16 @@ public class RebalanceJob
                 return;
             }
 
+            if (RecentlyExecuted(schedule, DateTime.UtcNow))
+            {
+                // A second trigger right after an execution (a double click, or a manual run next to the scheduled one) would
+                // work from balances that may not reflect the first run's orders yet, and place the same trades again
+                // The execution's own record is left as it is: overwriting it with "skipped" would end the cooldown early
+                _logger.LogWarning("[Rebalance] Schedule {Id} skipped — it placed orders {Seconds:F0}s ago; waiting for balances to settle",
+                    scheduleId, (DateTime.UtcNow - schedule.LastRunAt!.Value).TotalSeconds);
+                return;
+            }
+
             var errors = new List<string>();
             var cash = _state.Balances.TryGetValue("USD", out var usd) ? usd.Available : 0m;
 
@@ -96,7 +118,7 @@ public class RebalanceJob
 
                 var side = row.Action == "BUY" ? OrderSide.Buy : OrderSide.Sell;
                 var price = row.CurrentPrice;
-                if (price <= 0) continue;
+                if (price <= 0) { errors.Add($"{row.Asset}: no current price"); continue; }
                 var qty = Math.Abs(row.DiffQty);
 
                 if (side == OrderSide.Sell)
@@ -111,11 +133,12 @@ public class RebalanceJob
                 }
                 else
                 {
-                    // Never spend more cash than is free
-                    var cost = qty * price;
+                    // Never spend more cash than is free — including the fee, which Kraken takes in the quote currency on top
+                    // of the cost (capping at cash / price left nothing for it, so the capped buy was rejected outright)
+                    var cost = qty * price * (1 + BuyFeeReserve);
                     if (cost > cash)
                     {
-                        qty = KrakenReact.Server.Utils.DecimalMath.FloorToDecimals(cash / price, 8);
+                        qty = KrakenReact.Server.Utils.DecimalMath.FloorToDecimals(cash / (price * (1 + BuyFeeReserve)), 8);
                         _logger.LogInformation("[Rebalance] {Asset}: buying {Qty} rather than the full amount (only ${Cash:F2} free)", row.Asset, qty, cash);
                     }
                 }
@@ -133,7 +156,7 @@ public class RebalanceJob
                 else if (!result.Success)
                     errors.Add($"{row.Asset}: {result.Error}");
                 else if (side == OrderSide.Buy)
-                    cash -= qty * price;
+                    cash -= qty * price * (1 + BuyFeeReserve);
             }
 
             schedule.LastRunResult = errors.Any()
@@ -170,9 +193,8 @@ public class RebalanceJob
 
         return targetMap.Select(kvp =>
         {
-            var asset = kvp.Key;
+            var bal = MatchBalance(balances, kvp.Key, out var asset);
             var targetPct = kvp.Value;
-            var bal = balances.FirstOrDefault(b => string.Equals(b.Asset, asset, StringComparison.OrdinalIgnoreCase));
             var currentUsd = bal?.LatestValue ?? 0m;
             var currentPct = totalUsd > 0 ? currentUsd / totalUsd * 100m : 0m;
             var driftPct = currentPct - targetPct;
@@ -183,6 +205,22 @@ public class RebalanceJob
             return new RebalanceRow(asset, targetPct, currentPct, driftPct, diffUsd, diffQty, price,
                 diffUsd > 0 ? "BUY" : diffUsd < 0 ? "SELL" : "HOLD");
         }).ToList();
+    }
+
+    /// <summary>
+    /// The balance a target entry refers to, and the asset's canonical name ("btc" / "XBT" -> "BTC"). The symbol and
+    /// available-quantity lookups are exact matches, so a target typed any other way used to compute a drift and then fail
+    /// with "no symbol found". Exact name first: a staked "BTC.F" balance also normalizes to BTC but is not what is traded.
+    /// Shared with the preview (GET /api/balances/rebalance) so it shows what the job will do.
+    /// </summary>
+    internal static KrakenReact.Server.DTOs.BalanceDto? MatchBalance(IReadOnlyList<KrakenReact.Server.DTOs.BalanceDto> balances, string target, out string asset)
+    {
+        asset = TradingStateService.NormalizeAsset(target.Trim().ToUpperInvariant());
+        var name = asset;
+        var bal = balances.FirstOrDefault(b => string.Equals(b.Asset, name, StringComparison.OrdinalIgnoreCase))
+            ?? balances.FirstOrDefault(b => string.Equals(TradingStateService.NormalizeAsset(b.Asset), name, StringComparison.OrdinalIgnoreCase));
+        if (bal != null) asset = bal.Asset;
+        return bal;
     }
 
     private string? FindSymbol(string asset)

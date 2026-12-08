@@ -22,6 +22,7 @@ public class KrakenWebSocketV2Service : BackgroundService
     private readonly ILogger<KrakenWebSocketV2Service> _logger;
     private WebsocketClient? _socket;
     private WebsocketClient? _publicSocket;
+    internal const string PingMessage = "{\"method\":\"ping\"}";
     private string? _wsToken;
     private DateTime _lastTradeSync = DateTime.MinValue;
 
@@ -70,7 +71,12 @@ public class KrakenWebSocketV2Service : BackgroundService
                 {
                     try { await Task.Delay(60000, stoppingToken); }
                     catch (OperationCanceledException) { break; }
-                    try { _socket?.Send(Encoding.UTF8.GetBytes("{\"event\":\"ping\"}")); } catch { }
+                    // v2 pings are {"method":"ping"} ({"event":"ping"} is the v1 form, which v2 rejects as an unknown request)
+                    foreach (var socket in new[] { _socket, _publicSocket })
+                    {
+                        try { socket?.Send(PingMessage); }
+                        catch (Exception ex) { _logger.LogDebug(ex, "[WS V2] Ping failed"); }
+                    }
                 }
             }, stoppingToken);
 
@@ -427,7 +433,7 @@ public class KrakenWebSocketV2Service : BackgroundService
                                                 return;
                                             }
                                             var clientOrderId = KrakenReact.Server.Utils.ClientOrderId.GenerateWithPrefix("AS");
-                                            var result = await _kraken.PlaceOrderAsync(
+                                            var result = await _kraken.PlaceOrderWithRecoveryAsync(
                                                 autoSymbol, Kraken.Net.Enums.OrderSide.Sell, Kraken.Net.Enums.OrderType.Limit,
                                                 qty, sellPrice, clientOrderId);
                                             if (result.Success)
@@ -437,8 +443,13 @@ public class KrakenWebSocketV2Service : BackgroundService
                                             }
                                             else
                                             {
-                                                _logger.LogWarning("[WS V2] Auto-sell failed for {Symbol}: {Error}",
-                                                    autoSymbol, result.Error?.Message);
+                                                // Nothing retries this, so the bought coins are left with no sell: say so rather than only logging it
+                                                _logger.LogError("[WS V2] Auto-sell {Outcome} for {Symbol}: {Error}",
+                                                    result.Unknown ? "unconfirmed" : "failed", autoSymbol, result.Error);
+                                                await _notify.Pushover(result.Unknown ? $"Auto-sell UNCONFIRMED — {autoSymbol}" : $"Auto-sell FAILED — {autoSymbol}",
+                                                    result.Unknown
+                                                        ? $"Could not confirm whether the sell of {qty} @ {sellPrice:F4} was placed ({result.Error}). Check Kraken."
+                                                        : $"The sell of {qty} @ {sellPrice:F4} was rejected: {result.Error}. The bought coins have no sell order.");
                                             }
                                         }
                                         catch (Exception ex) { _logger.LogError(ex, "[WS V2] Error creating auto-sell for {Symbol}", autoSymbol); }

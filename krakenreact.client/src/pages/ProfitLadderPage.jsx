@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 
 const emptyRule = { symbol: '', triggerPct: 20, sellPct: 25, active: true, cooldownHours: 24 };
 
@@ -37,7 +37,7 @@ export default function ProfitLadderPage() {
       fetchRules();
       setForm(null);
     } catch (err) {
-      flash(err.response?.data?.message || 'Save failed');
+      flash(errorMessage(err, 'Save failed'));
     } finally {
       setSaving(false);
     }
@@ -46,7 +46,7 @@ export default function ProfitLadderPage() {
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this profit ladder rule?')) return;
     try { await api.delete(`/profitladder/${id}`); fetchRules(); }
-    catch { flash('Delete failed'); }
+    catch (e) { flash(errorMessage(e, 'Delete failed')); }
   };
 
   const inputStyle = {

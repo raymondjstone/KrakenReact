@@ -25,6 +25,7 @@ public class PortfolioControllerTests : IDisposable
 
         var log = new Mock<ILogger<DelistedPriceService>>();
         _state = new TradingStateService(new DelistedPriceService(log.Object));
+        _state.MarkFeedTick();   // prices are live unless a test says otherwise
         _controller = new PortfolioController(_db, _state);
     }
 
@@ -170,15 +171,11 @@ public class PortfolioControllerTests : IDisposable
     // ── TakeSnapshot ────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task TakeSnapshot_NoBalances_StoresZeroes()
+    public async Task TakeSnapshot_NoBalances_IsRefused_RatherThanStoringAZero()
     {
-        var ok = Assert.IsType<OkObjectResult>(await _controller.TakeSnapshot());
-        var totalUsd = (decimal)ok.Value!.GetType().GetProperty("totalUsd")!.GetValue(ok.Value)!;
-        Assert.Equal(0m, totalUsd);
-
-        var stored = await _db.PortfolioSnapshots.FindAsync(DateTime.UtcNow.Date);
-        Assert.NotNull(stored);
-        Assert.Equal(0m, stored!.TotalUsd);
+        // A zero used to be stored, and the drawdown alert and metrics then read it as the portfolio being wiped out
+        Assert.IsType<BadRequestObjectResult>(await _controller.TakeSnapshot());
+        Assert.Null(await _db.PortfolioSnapshots.FindAsync(DateTime.UtcNow.Date));
     }
 
     [Fact]
@@ -207,5 +204,18 @@ public class PortfolioControllerTests : IDisposable
         var allSnapshots = await _db.PortfolioSnapshots.ToListAsync();
         Assert.Single(allSnapshots);
         Assert.Equal(999m, allSnapshots[0].TotalUsd);
+    }
+
+    [Fact]
+    public async Task Metrics_IgnoreZeroSnapshots_WhichAreMissingReadings()
+    {
+        var today = DateTime.UtcNow.Date;
+        for (var i = 10; i >= 1; i--)
+            _db.PortfolioSnapshots.Add(new PortfolioSnapshot { Date = today.AddDays(-i), TotalUsd = i == 5 ? 0m : 1000m + i, TotalGbp = 800m });
+        await _db.SaveChangesAsync();
+
+        var ok = Assert.IsType<OkObjectResult>(await _controller.GetMetrics(30));
+        var dd = (double)ok.Value!.GetType().GetProperty("maxDrawdownPct")!.GetValue(ok.Value)!;
+        Assert.True(dd < 1, $"a 0 row read as a {dd}% drawdown");
     }
 }

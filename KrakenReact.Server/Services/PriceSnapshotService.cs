@@ -33,8 +33,19 @@ public class PriceSnapshotService : BackgroundService
         _sqlDiag = sqlDiag;
     }
 
+    public const string EnabledKey = "PriceSnapshotsEnabled";
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Nothing in the app reads these snapshots (the 24h change comes from the live ticker), yet every capture inserted a row
+        // per pair — hundreds every 5 minutes, plus the hourly purge — on a SQL host that is already contended. Off by default.
+        if (!await IsEnabledAsync(stoppingToken))
+        {
+            _logger.LogInformation("[PriceSnapshot] Disabled ({Key} is not true) — not capturing; clearing any rows left from before", EnabledKey);
+            await PurgeAllAsync(stoppingToken);
+            return;
+        }
+
         // Align first capture to the next 5-minute boundary
         var now = DateTime.UtcNow;
         var minutesUntilNext = 5 - (now.Minute % 5);
@@ -45,6 +56,41 @@ public class PriceSnapshotService : BackgroundService
         {
             await CaptureSnapshotAsync();
             await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
+        }
+    }
+
+    private async Task<bool> IsEnabledAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var value = await db.AppSettings.AsNoTracking().Where(s => s.Key == EnabledKey).Select(s => s.Value).FirstOrDefaultAsync(ct);
+            return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[PriceSnapshot] Could not read {Key}; treating it as off", EnabledKey);
+            return false;
+        }
+    }
+
+    /// <summary>Deletes leftover snapshots in small batches, so a large table doesn't hold one long lock on a busy server.</summary>
+    private async Task PurgeAllAsync(CancellationToken ct)
+    {
+        try
+        {
+            int deleted;
+            do
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                db.Database.SetCommandTimeout(TimeSpan.FromSeconds(60));
+                deleted = await db.Database.ExecuteSqlRawAsync("DELETE TOP (5000) FROM [PriceSnapshots]", ct);
+                if (deleted > 0) await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            } while (deleted > 0);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[PriceSnapshot] Could not clear old snapshots; will try again on the next start");
         }
     }
 

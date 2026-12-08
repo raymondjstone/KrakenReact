@@ -273,12 +273,16 @@ public class PredictionJob
 
         // Cap input size: native FastTree initialisation is sensitive to row count, and
         // anything past ~25k recent rows adds no signal at these horizons.
-        var allRows = features.Rows.Count > MaxTrainingRows
-            ? features.Rows.Skip(features.Rows.Count - MaxTrainingRows).ToList()
+        var skippedRows = Math.Max(0, features.Rows.Count - MaxTrainingRows);
+        var allRows = skippedRows > 0
+            ? features.Rows.Skip(skippedRows).ToList()
             : features.Rows;
 
         int splitIdx  = (int)(allRows.Count * 0.70);
-        var trainRows = allRows.Take(splitIdx).ToList();
+        // Purge: a row's label is the close `horizon` candles later, so the last horizon-1 training labels were computed
+        // from prices inside the test window. Keeping them leaked test-period moves into training and inflated the
+        // reported accuracy/AUC for the 3- and 6-candle horizons.
+        var trainRows = allRows.Take(Math.Max(0, splitIdx - PurgeRows(horizon))).ToList();
         var testRows  = allRows.Skip(splitIdx).ToList();
         if (trainRows.Count < MinTrainRows || testRows.Count == 0)
             return HorizonEvaluation.Error(horizon, "insufficient_data", "Not enough train/test samples after chronological split.");
@@ -307,14 +311,16 @@ public class PredictionJob
         if (ffModel is null)
             return HorizonEvaluation.Error(horizon, "error", "Both FastTree and logistic-regression training failed.");
 
-        var (wfFtAcc, wfFtAuc, wfLrAcc, wfLrAuc, wfFolds) = EvaluateWalkForward(mlContext, allRows);
+        var (wfFtAcc, wfFtAuc, wfLrAcc, wfLrAuc, wfFolds) = EvaluateWalkForward(mlContext, allRows, horizon);
 
         // PredictionEngine wraps native ML.NET buffers — dispose or it leaks unmanaged memory every run.
         using var engine = mlContext.Model.CreatePredictionEngine<CandleFeatures, BinaryPrediction>(ffModel);
         var next   = engine.Predict(features.LatestFeatures);
 
         float buyHold  = (float)testRows.Count(r => r.Label) / testRows.Count;
-        float smaBench = ComputeSmaBenchmark(features, splitIdx, testRows.Count, horizon);
+        // allRows may start partway into the series, so the test window's first candle is skippedRows + splitIdx rows in
+        // (passing splitIdx alone measured the benchmark over an older period than the model's test set)
+        float smaBench = ComputeSmaBenchmark(features, skippedRows + splitIdx, testRows.Count, horizon);
 
         return new HorizonEvaluation
         {
@@ -471,8 +477,12 @@ public class PredictionJob
     /// Walk-forward validation: trains both FastTree and Logistic Regression on expanding windows
     /// and returns weighted-average accuracy and AUC for each model across all folds.
     /// </summary>
+    /// <summary>Training rows to drop before a test window so no training label is computed from a test-period price:
+    /// row j's label spans candles (j, j+horizon], which overlaps the first test label's span when j &gt; testStart - horizon.</summary>
+    internal static int PurgeRows(int horizon) => Math.Max(0, horizon - 1);
+
     private static (float FtAccuracy, float FtAuc, float LrAccuracy, float LrAuc, int FoldCount)
-        EvaluateWalkForward(MLContext ml, List<CandleFeatures> rows)
+        EvaluateWalkForward(MLContext ml, List<CandleFeatures> rows, int horizon)
     {
         if (rows.Count < MinTrainRows + WalkForwardFolds)
             return (0f, 0f, 0f, 0f, 0);
@@ -502,7 +512,7 @@ public class PredictionJob
                 : Math.Min(foldSize, rows.Count - testStart);
             if (testCount <= 0) break;
 
-            var foldTrain = rows.Take(testStart).ToList();
+            var foldTrain = rows.Take(Math.Max(0, testStart - PurgeRows(horizon))).ToList(); // purged, as in the holdout split
             var foldTest  = rows.Skip(testStart).Take(testCount).ToList();
             if (foldTrain.Count < MinTrainRows || foldTest.Count == 0) continue;
 
@@ -537,12 +547,14 @@ public class PredictionJob
 
     // ── Benchmarks ──────────────────────────────────────────────────────────
 
-    private static float ComputeSmaBenchmark(FeatureSet fs, int splitIdx, int testCount, int horizon)
+    /// <summary>Accuracy of a 5/20 SMA crossover over the test window. <paramref name="firstTestRow"/> indexes FeatureSet.Rows
+    /// (row k is candle Warmup + k).</summary>
+    internal static float ComputeSmaBenchmark(FeatureSet fs, int firstTestRow, int testCount, int horizon)
     {
         if (testCount == 0 || fs.Sma5.Length == 0 || fs.Sma20.Length == 0) return 0.5f;
 
         int correct = 0;
-        int offset  = FeatureEngineering.Warmup + splitIdx;
+        int offset  = FeatureEngineering.Warmup + firstTestRow;
         for (int i = 0; i < testCount && offset + i < fs.Sma5.Length; i++)
         {
             bool signal = fs.Sma5[offset + i] > fs.Sma20[offset + i];

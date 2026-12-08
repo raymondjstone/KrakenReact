@@ -79,33 +79,9 @@ public class AutoCancelJob
         }
     }
 
-    /// <summary>Kraken order ids currently owned by an open MicroTrade position or an unfinished bracket.</summary>
     private async Task<HashSet<string>> GetManagedOrderIdsAsync(CancellationToken ct)
     {
-        var ids = new HashSet<string>();
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-
-        var micro = await db.MicroTradeOrders.AsNoTracking()
-            .Where(o => o.Status == "Buying" || o.Status == "Selling" || o.Status == "Placing")
-            .Select(o => new { o.BuyOrderId, o.SellOrderId })
-            .ToListAsync(ct);
-        foreach (var o in micro)
-        {
-            if (!string.IsNullOrEmpty(o.BuyOrderId)) ids.Add(o.BuyOrderId);
-            if (!string.IsNullOrEmpty(o.SellOrderId)) ids.Add(o.SellOrderId);
-        }
-
-        var brackets = await db.BracketOrders.AsNoTracking()
-            .Where(b => b.Status == "Watching" || b.Status == "Active")
-            .Select(b => new { b.KrakenOrderId, b.TakeProfitOrderId, b.StopOrderId })
-            .ToListAsync(ct);
-        foreach (var b in brackets)
-        {
-            if (!string.IsNullOrEmpty(b.KrakenOrderId)) ids.Add(b.KrakenOrderId);
-            if (!string.IsNullOrEmpty(b.TakeProfitOrderId)) ids.Add(b.TakeProfitOrderId);
-            if (!string.IsNullOrEmpty(b.StopOrderId)) ids.Add(b.StopOrderId);
-        }
-
-        return ids;
+        return await ManagedOrders.LoadIdsAsync(db, ct);
     }
 }

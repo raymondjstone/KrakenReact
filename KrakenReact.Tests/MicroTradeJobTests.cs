@@ -409,6 +409,54 @@ public class MicroTradeJobTests : OrderJobTestBase
     }
 
     [Fact]
+    public async Task StopLoss_UnconfirmedReprice_IsAdoptedByUserRef_NotWrittenOffAsCancelled()
+    {
+        var r = Rule(); r.StopLossEnabled = true; r.StopLossPct = 95m; r.Active = false;
+        var rule = await Seed(r);
+        // Stop-loss already cancelled S1 and sent a replacement tagged 777 whose response was lost
+        await SeedOrder("Selling", o => { o.BuyPrice = 100m; o.SellOrderId = "S1"; o.SellPrice = 110m; o.Quantity = 2m; o.StopLossTriggered = true; o.SellUserRef = 777; }, rule);
+        KrakenOrder("S1", OrderStatus.Canceled, filled: 0m);
+        Gateway.Setup(g => g.FindOrderByUserRefAsync(777)).ReturnsAsync((true, (CombinedOrder?)new CombinedOrder { Id = "S2", Side = OrderSide.Sell, Price = 94.1m, Quantity = 2m }));
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        var order = Assert.Single(await Orders());
+        Assert.Equal("Selling", order.Status);
+        Assert.Equal("S2", order.SellOrderId);
+        Assert.Equal(94.1m, order.SellPrice);
+    }
+
+    [Fact]
+    public async Task StopLoss_ReplacementNeverPlaced_PositionIsReportedHeld()
+    {
+        var r = Rule(); r.StopLossEnabled = true; r.StopLossPct = 95m; r.Active = false;
+        var rule = await Seed(r);
+        await SeedOrder("Selling", o => { o.SellOrderId = "S1"; o.StopLossTriggered = true; o.SellUserRef = 777; }, rule);
+        KrakenOrder("S1", OrderStatus.Canceled, filled: 0m);
+        Gateway.Setup(g => g.FindOrderByUserRefAsync(777)).ReturnsAsync((true, (CombinedOrder?)null));
+
+        await NewJob().ExecuteAsync(CancellationToken.None);
+
+        var order = Assert.Single(await Orders());
+        Assert.Equal("Cancelled", order.Status);
+        Assert.Contains("still held", order.Note);
+    }
+
+    [Fact]
+    public async Task BuyLimit_DropPastTheLimit_PlacesNothing()
+    {
+        SetMarket(50_000m, change24h: -12m);
+        var r = Rule(); r.BuyLimitPct = 10m; // trigger at -5, stop buying at -10
+        var rule = await Seed(r);
+
+        await NewJob().ExecuteRuleAsync(rule.Id, CancellationToken.None);
+
+        NoPlacements();
+        Assert.Empty(await Orders());
+        Assert.Contains("buy limit", (await ReloadRule(rule.Id)).LastResult);
+    }
+
+    [Fact]
     public async Task StopLoss_PriceStillAboveTheStop_DoesNothing()
     {
         var r = Rule(); r.StopLossEnabled = true; r.StopLossPct = 95m; r.Active = false;

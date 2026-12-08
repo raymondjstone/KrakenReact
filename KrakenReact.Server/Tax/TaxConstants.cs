@@ -75,6 +75,14 @@ public static class TaxConstants
     /// <summary>The most recent tax year whose exempt amount is recorded rather than assumed.</summary>
     public static int LastConfirmedExemptYear => AnnualExemptAmounts.Keys[^1];
 
+    /// <summary>
+    /// The first tax year the report can compute. Before 2016-17 CGT was charged at 18%/28%, not the 10%/20% modelled here,
+    /// so earlier years are refused rather than reported wrongly.
+    /// </summary>
+    public static int FirstSupportedYear => AnnualExemptAmounts.Keys[0];
+
+    public static bool IsSupported(UkTaxYear year) => year.StartYear >= FirstSupportedYear;
+
     /// <summary>Whether this year straddles the 30 October 2024 rate change.</summary>
     public static bool IsRateChangeYear(UkTaxYear year) => year.StartYear == 2024;
 

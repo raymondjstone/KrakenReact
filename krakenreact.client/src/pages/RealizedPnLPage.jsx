@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { AgGridReact } from 'ag-grid-react';
 import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 import { useTheme } from '../context/ThemeContext';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
@@ -29,7 +29,7 @@ export default function RealizedPnLPage() {
         setLoading(false);
       })
       .catch(err => {
-        setError(err.response?.data?.message || 'Failed to load P&L data');
+        setError(errorMessage(err, 'Failed to load P&L data'));
         setLoading(false);
       });
   }, []);

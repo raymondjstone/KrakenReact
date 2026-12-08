@@ -264,7 +264,7 @@ app.Lifetime.ApplicationStarted.Register(() =>
             manager.AddOrUpdate<MinuteCandleJob>(
                 "minute-candle-collection",
                 job => job.ExecuteAsync(CancellationToken.None),
-                $"*/{minuteMins} * * * *",
+                CronSchedules.EveryMinutes(minuteMins),
                 new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc });
             Log.Information("[Hangfire] Minute-candle collection scheduled every {Mins} min", minuteMins);
         }
@@ -378,7 +378,8 @@ app.Lifetime.ApplicationStarted.Register(() =>
                 manager.AddOrUpdate<RebalanceJob>(
                     $"rebal-{sched.Id}",
                     job => job.ExecuteAsync(sched.Id, CancellationToken.None),
-                    sched.CronExpression);
+                    sched.CronExpression,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Local });
                 restored++;
             }
             catch (Exception ex)
@@ -387,6 +388,32 @@ app.Lifetime.ApplicationStarted.Register(() =>
             }
         }
         Log.Information("[Hangfire] Restored {Count} of {Total} rebalance schedule(s)", restored, rebalSchedules.Count);
+
+        // Re-register active DCA rules so every one runs in local time (rules saved before that change were stored as UTC)
+        var dcaRules = db.DcaRules.Where(r => r.Active).ToList();
+        var dcaRestored = 0;
+        foreach (var rule in dcaRules)
+        {
+            if (!InputRules.IsValidCron(rule.CronExpression, out var cronError))
+            {
+                Log.Warning("[Hangfire] DCA rule {Id} not restored — {Error}", rule.Id, cronError);
+                continue;
+            }
+            try
+            {
+                manager.AddOrUpdate<DcaJob>(
+                    $"dca-{rule.Id}",
+                    job => job.ExecuteAsync(rule.Id, CancellationToken.None),
+                    rule.CronExpression,
+                    new RecurringJobOptions { TimeZone = TimeZoneInfo.Local });
+                dcaRestored++;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[Hangfire] DCA rule {Id} could not be restored", rule.Id);
+            }
+        }
+        Log.Information("[Hangfire] Restored {Count} of {Total} DCA rule(s)", dcaRestored, dcaRules.Count);
     }
     catch (Exception ex)
     {
@@ -403,13 +430,7 @@ static string TimeToCron(string hhmm)
     return "0 4 * * *";
 }
 
-static string IntervalToCron(int intervalMins)
-{
-    intervalMins = Math.Max(1, intervalMins);
-    var minutes = new List<int>();
-    for (var m = 1; m < 60; m += intervalMins) minutes.Add(m);
-    return $"{string.Join(",", minutes)} * * * *";
-}
+static string IntervalToCron(int intervalMins) => CronSchedules.EveryMinutes(intervalMins, offsetMinute: 1);
 
 // Log static file diagnostics
 var webRoot = app.Environment.WebRootPath;

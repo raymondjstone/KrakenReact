@@ -89,6 +89,7 @@ public class ScheduledOrderJob
                 {
                     order.Status = "Executed";
                     order.ExecutedAt = DateTime.UtcNow;
+                    order.ErrorMessage = "Dry run — not sent to Kraken"; // otherwise it looks exactly like a real execution
                     _logger.LogInformation("[ScheduledOrders] DRY RUN — would place {Side} {Symbol} {Qty} @ {Price}",
                         order.Side, order.Symbol, order.Quantity, order.Price);
                     await _notify.Pushover(
@@ -135,7 +136,10 @@ public class ScheduledOrderJob
                 {
                     order.Status = "Failed";
                     order.ExecutedAt = null;
-                    order.ErrorMessage = result.Error ?? "Unknown error";
+                    order.ErrorMessage = MicroTradeJob.IsPostOnlyRejection(result.Error)
+                        ? $"Not placed: the market had already moved through {order.Price} by the scheduled time, so the order would have " +
+                          "filled immediately — scheduled orders are sent as resting (post-only) orders, which Kraken refuses in that case"
+                        : result.Error ?? "Unknown error";
                     _logger.LogError("[ScheduledOrders] Order {Id} failed: {Error}", order.Id, order.ErrorMessage);
                     await _notify.Pushover(
                         $"Scheduled Order Failed — {order.Symbol}",

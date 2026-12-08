@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 
 const CRON_PRESETS = [
   { label: 'Daily 9am',    value: '0 9 * * *' },
@@ -43,7 +43,7 @@ export default function DcaPage() {
       fetchRules();
       setForm(null);
     } catch (err) {
-      flash(err.response?.data?.message || 'Save failed');
+      flash(errorMessage(err, 'Save failed'));
     } finally {
       setSaving(false);
     }
@@ -52,14 +52,14 @@ export default function DcaPage() {
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this DCA rule?')) return;
     try { await api.delete(`/dca/${id}`); fetchRules(); }
-    catch { flash('Delete failed'); }
+    catch (e) { flash(errorMessage(e, 'Delete failed')); }
   };
 
   const handleTrigger = async (id) => {
     try {
       await api.post(`/dca/${id}/trigger`);
       flash('Buy enqueued — check Hangfire for progress');
-    } catch { flash('Trigger failed'); }
+    } catch (e) { flash(errorMessage(e, 'Trigger failed')); }
   };
 
   const inputStyle = { padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-primary)', color: 'var(--text-primary)', fontSize: 13, width: '100%' };

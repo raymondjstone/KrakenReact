@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import api from '../api/apiClient';
+import api, { errorMessage } from '../api/apiClient';
 import { setVisibleInterval } from '../utils/visibleInterval';
 
 /** A sortable column header. Defined at module level: declared inside the page component it was a NEW component type on every
@@ -33,7 +33,7 @@ export default function FundingRatesPage() {
         setLoading(false);
       })
       .catch(e => {
-        setError(e.response?.data || 'Failed to load funding rates');
+        setError(errorMessage(e, 'Failed to load funding rates'));
         setLoading(false);
       });
   }, []);

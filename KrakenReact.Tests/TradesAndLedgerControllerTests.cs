@@ -194,6 +194,31 @@ public class TradesControllerTests : IDisposable
         Assert.Equal(50m, pnl);
     }
 
+    [Fact]
+    public async Task GetPnl_MixedQuoteCurrencies_AreComparedInUsd()
+    {
+        var t = DateTime.UtcNow;
+        // GBP/USD unknown in this state, so 1 GBP = $1.27 (the documented fallback). Buy at $100, sell for £100 = $127.
+        await SeedTrade("b1", "SOL/USD", OrderSide.Buy, 100m, 1m, t.AddHours(-1));
+        await SeedTrade("s1", "SOL/GBP", OrderSide.Sell, 100m, 1m, t);
+
+        var ok = Assert.IsType<OkObjectResult>(await NewCtrl().GetPnl());
+        var row = ((System.Collections.IEnumerable)ok.Value!).Cast<object>().Single();
+        Assert.Equal(27m, (decimal?)row.GetType().GetProperty("pnl")!.GetValue(row));
+    }
+
+    [Fact]
+    public async Task GetPnl_SellInAnUnvaluableQuote_ReportsNoPnl_RatherThanAWrongOne()
+    {
+        var t = DateTime.UtcNow;
+        await SeedTrade("b1", "ETH/USD", OrderSide.Buy, 3000m, 1m, t.AddHours(-1));
+        await SeedTrade("s1", "ETH/XBT", OrderSide.Sell, 0.05m, 1m, t); // no XBT price known here
+
+        var ok = Assert.IsType<OkObjectResult>(await NewCtrl().GetPnl());
+        var row = ((System.Collections.IEnumerable)ok.Value!).Cast<object>().Single();
+        Assert.Null(row.GetType().GetProperty("pnl")!.GetValue(row)); // was a ~$3,000 "loss"
+    }
+
     // ── GetSummary ──────────────────────────────────────────────────────────
 
     [Fact]
@@ -250,7 +275,7 @@ public class LedgerGetAllTests
             ctx.Ledgers.Add(new KrakenLedgerEntry
             {
                 Id = "L1", ReferenceId = "R1", Type = LedgerEntryType.Trade,
-                Asset = "BTC", Quantity = 1m, Fee = 10m, BalanceAfter = 990m,
+                Asset = "USD", Quantity = -990m, Fee = 10m, BalanceAfter = 5000m,
                 Timestamp = DateTime.UtcNow
             });
             await ctx.SaveChangesAsync();
@@ -263,12 +288,12 @@ public class LedgerGetAllTests
         var ok = Assert.IsType<OkObjectResult>(result.Result);
         var list = (List<LedgerDto>)ok.Value!;
         Assert.Single(list);
-        // FeePercentage = 10 / (990 + 10) * 100 = 1.0
+        // FeePercentage = 10 / (990 + 10) * 100 = 1.0 — against the entry's own amount, whatever the balance
         Assert.Equal(1.0m, list[0].FeePercentage);
     }
 
     [Fact]
-    public async Task GetAll_ZeroBalanceAfter_FeePercentageIsZero()
+    public async Task GetAll_ZeroBalanceAfter_StillReportsTheFee()
     {
         var factory = new InMemoryDbFactory($"ledger-{Guid.NewGuid()}");
         await using (var ctx = factory.CreateDbContext())
@@ -288,6 +313,6 @@ public class LedgerGetAllTests
         var result = await ctrl.GetAll();
         var ok = Assert.IsType<OkObjectResult>(result.Result);
         var list = (List<LedgerDto>)ok.Value!;
-        Assert.Equal(0m, list[0].FeePercentage);
+        Assert.Equal(4.76m, list[0].FeePercentage); // 5 / (100 + 5): an emptied balance no longer hides the fee
     }
 }

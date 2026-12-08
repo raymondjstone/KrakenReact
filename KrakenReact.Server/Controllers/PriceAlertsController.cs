@@ -11,8 +11,17 @@ namespace KrakenReact.Server.Controllers;
 public class PriceAlertsController : ControllerBase
 {
     private readonly KrakenDbContext _db;
+    private readonly TradingStateService _state;
 
-    public PriceAlertsController(KrakenDbContext db) => _db = db;
+    public PriceAlertsController(KrakenDbContext db, TradingStateService state)
+    {
+        _db = db;
+        _state = state;
+    }
+
+    /// <summary>True when <paramref name="price"/> already satisfies the alert, so arming it would fire on the next check.</summary>
+    internal static bool IsAlreadyTriggered(string direction, decimal targetPrice, decimal price) =>
+        price > 0 && (direction == "below" ? price <= targetPrice : price >= targetPrice);
 
     [HttpGet]
     public async Task<IActionResult> GetAll()
@@ -98,6 +107,13 @@ public class PriceAlertsController : ControllerBase
     {
         var alert = await _db.PriceAlerts.FindAsync(id);
         if (alert == null) return NotFound();
+
+        // Re-arming while the price is still past the target fires again within a minute — with an auto-order, a second real
+        // order the user almost certainly meant for the NEXT crossing. Refuse that case and say what to do instead.
+        if (alert.AutoOrderEnabled
+            && _state.Prices.TryGetValue(_state.ResolveSymbolKey(alert.Symbol), out var item)
+            && IsAlreadyTriggered(alert.Direction, alert.TargetPrice, item.BestKline?.Close ?? 0m))
+            return Conflict(new { message = $"{alert.Symbol} is already {(alert.Direction == "below" ? "below" : "above")} {alert.TargetPrice}, so this alert would fire straight away and place its order again. Move the target price, or turn off the auto-order, first." });
 
         alert.Active = true;
         alert.TriggeredAt = null;

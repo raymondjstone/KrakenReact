@@ -60,9 +60,13 @@ public class SmartRepriceJob
         }
         if (rules.Count == 0) return;
 
+        // A MicroTrade sell or a bracket's take-profit is waiting at its price on purpose; repricing it towards the market
+        // would cancel the order its owner is tracking (which then writes the position off) and leave the new one untracked
+        var managed = await ManagedOrders.LoadIdsAsync(db, ct);
+
         foreach (var rule in rules)
         {
-            try { await ProcessRule(rule); }
+            try { await ProcessRule(rule, managed); }
             catch (Exception ex)
             {
                 rule.LastResult = $"Error: {ex.Message}";
@@ -93,7 +97,7 @@ public class SmartRepriceJob
         status.Equals("pending_new", StringComparison.OrdinalIgnoreCase) ||
         status.Equals("partially_filled", StringComparison.OrdinalIgnoreCase);
 
-    private async Task ProcessRule(AutoRepriceRule rule)
+    private async Task ProcessRule(AutoRepriceRule rule, HashSet<string> managed)
     {
         // Cancelling and re-placing orders around a stale price could move them the wrong way
         if (!_state.IsPriceFeedAlive())
@@ -110,16 +114,14 @@ public class SmartRepriceJob
             return;
         }
 
-        var baseAsset = _state.NormalizeOrderSymbolBase(rule.Symbol);
-        var priceData = _state.LatestPrice(baseAsset);
-        if (priceData == null || priceData.Close <= 0)
+        // The pair's own price — the orders are priced in its quote currency, not necessarily USD
+        var currentPrice = _state.PairPrice(rule.Symbol);
+        if (currentPrice <= 0)
         {
-            rule.LastResult = $"No price data (resolved base: '{baseAsset}' from '{rule.Symbol}')";
+            rule.LastResult = $"No price data for '{rule.Symbol}'";
             rule.LastRunAt = DateTime.UtcNow;
             return;
         }
-
-        var currentPrice = priceData.Close;
         var symKey = rule.Symbol.Replace("/", "");
         var minAgeCutoff = DateTime.UtcNow.AddMinutes(-rule.MinAgeMinutes);
         var maxAgeCutoff = rule.MaxAgeMinutes > 0
@@ -142,6 +144,7 @@ public class SmartRepriceJob
         var candidates = symbolOrders
             .Where(o =>
                 IsOpenStatus(o.Status) &&
+                !managed.Contains(o.Id) &&
                 o.Price > 0 &&
                 o.CreateTime < minAgeCutoff &&
                 (rule.MaxAgeMinutes == 0 || o.CreateTime > maxAgeCutoff) &&

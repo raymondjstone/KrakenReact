@@ -363,14 +363,8 @@ public class SettingsController : ControllerBase
         }
     }
 
-    /// <summary>Builds a cron that fires at minute 1 and repeats every <paramref name="intervalMins"/> minutes within each hour.</summary>
-    private static string IntervalToCron(int intervalMins)
-    {
-        intervalMins = Math.Max(1, intervalMins);
-        var minutes = new List<int>();
-        for (var m = 1; m < 60; m += intervalMins) minutes.Add(m);
-        return $"{string.Join(",", minutes)} * * * *";
-    }
+    /// <summary>Builds a cron that fires at minute 1 and every <paramref name="intervalMins"/> minutes after (hours for 60+).</summary>
+    private static string IntervalToCron(int intervalMins) => CronSchedules.EveryMinutes(intervalMins, offsetMinute: 1);
 
     private async Task<List<string>?> GetSettingList(string key)
     {

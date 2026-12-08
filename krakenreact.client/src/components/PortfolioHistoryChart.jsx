@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CLIENT_HEADERS } from '../api/apiClient';
+import api, { reportError, errorMessage } from '../api/apiClient';
 
 export default function PortfolioHistoryChart({ data }) {
   const [mode, setMode] = useState('value'); // 'value' | 'pnl'
@@ -9,7 +9,8 @@ export default function PortfolioHistoryChart({ data }) {
       <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
         No snapshot history yet — a nightly snapshot runs at 23:55.
         <button
-          onClick={() => fetch('/api/portfolio/snapshot', { method: 'POST', headers: CLIENT_HEADERS })}
+          // The server refuses a snapshot it can't value (feed down, balances not loaded) — say why instead of doing nothing
+          onClick={() => api.post('/portfolio/snapshot').catch(e => reportError(errorMessage(e, 'Could not take a snapshot')))}
           style={{ marginLeft: 12, padding: '2px 8px', fontSize: 11, cursor: 'pointer', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-input)', color: 'var(--text-primary)' }}
         >
           Take snapshot now

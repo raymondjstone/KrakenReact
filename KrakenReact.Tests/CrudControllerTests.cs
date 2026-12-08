@@ -271,7 +271,7 @@ public class ProfitLadderControllerTests : IDisposable
 public class PriceAlertsControllerTests : IDisposable
 {
     private readonly KrakenDbContext _db = TestDb.Create();
-    private PriceAlertsController NewCtrl() => new(_db);
+    private PriceAlertsController NewCtrl() => new(_db, new KrakenReact.Server.Services.TradingStateService(new KrakenReact.Server.Services.DelistedPriceService(new Moq.Mock<Microsoft.Extensions.Logging.ILogger<KrakenReact.Server.Services.DelistedPriceService>>().Object)));
 
     public void Dispose() => _db.Dispose();
 
